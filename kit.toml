@@ -1,0 +1,33 @@
+# The package kit's pin and this package's settings for it.
+# `kit upgrade` updates [kit]; the rest is yours. Reference: the kit's README.
+
+[kit]
+version = "0.2.1"
+commit = "144b67e2540022e009bbddbb376ea6de5a908e19"
+
+[package]
+name = "laravel-go-avatar"
+slug = "go-avatar"
+language = "go"
+kind = "port"
+description = "Go port of laravolt/avatar: initials-based avatars as SVG, PNG, JPEG and WebP with Gravatar fallback."
+status = "pre-release"          # pre-release until the first release, then alpha | beta | stable
+laravel = true
+maintenance = "active"          # active | maintenance | unmaintained
+security_sensitive = true
+trust_line = false              # the maintainers' decision; shows the trust line in the README
+used_in_bowerbird = false       # true only when Bowerbird runs it
+
+[readme]
+listed = false                  # true once the package's listing on oss.bowerbird.si is approved; the site lists only packages with true
+scorecard_badge = false         # true once an OpenSSF Scorecard report is published
+
+[ci]
+services = []                   # postgres, redis, mysql: started by `kit ci` in CI
+run_examples = []               # examples to run, not just build
+
+[ci.env]
+# TEST_DATABASE_URL = "{postgres_url}"
+
+[ci.skip]
+# step = "Why this step doesn't apply, in a sentence."

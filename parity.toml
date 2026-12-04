@@ -1,0 +1,30 @@
+# The PHP parity contract for this port. Format: the kit's parity/README.md.
+# Validate with `scripts/kit parity validate`; the README's parity table is generated from it.
+schema = 1
+
+[upstream]
+package = "laravolt/avatar"
+version = "8.0.2"
+commit = "321bd18587224e50bed9d9964dfb1e0c47663ccf"     # the full commit SHA of that release
+license = "MIT"
+url = "https://github.com/laravolt/avatar"
+
+[fixtures]
+# The fixtures come from their owner, another port of the same package. `scripts/kit parity sync`
+# copies them into `path` and copies the owner's count here; the owner's ability ids are shared.
+count = 0
+source = "github.com/bowerbird-si/laravel-rust-avatar@4649ffd773194eda938dbd4543a1f442f60df007:conformance/fixtures"
+path = "testdata/conformance"
+
+[parity]
+level = "partial"
+verified = 2026-12-04
+
+# The ability rows come from the owner: `scripts/kit parity sync` adds them as planned rows. Set each
+# row's status and tests for this port; the ids stay the owner's.
+
+[[ability]]
+id = "example"
+upstream = "Replace with the first ability of laravolt/avatar"
+status = "planned"
+core = true

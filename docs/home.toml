@@ -1,0 +1,53 @@
+tagline = "Initials avatars for Laravel for Go, ported from laravolt/avatar"
+lead = "Builds an avatar from a name's initials, in colors a theme picks from the name, and renders it as SVG, PNG, JPEG or WebP, with a Gravatar fallback. The SVG is PHP's byte for byte, and the port is tested against fixtures the PHP package generates."
+install = "go get github.com/bowerbird-si/laravel-go-avatar"
+
+[[feature]]
+title = "SVG that matches PHP"
+text = "`Avatar::toSvg()` and its Go counterpart return the same bytes, escapes included, for every fixture case."
+
+[[feature]]
+title = "PNG, JPEG and WebP without C"
+text = "Rasters come from the package's own Go renderer: no GD and no Imagick. Open Sans Bold is bundled, under the Apache License 2.0."
+
+[[feature]]
+title = "Safe to embed"
+text = "`SafeSVG` checks the colors and the font family against allowlists and refuses every character XML forbids. The template helper and the HTTP responses use it."
+
+[[feature]]
+title = "Storage and HTTP responses"
+text = "Cached data URIs, files on a storage disk with cleanup and statistics, and responses with ETags and conditional requests."
+
+[[feature]]
+title = "Moving from PHP"
+text = "The guide maps every laravolt/avatar call to its Go equivalent and lists each difference from PHP."
+
+[[example]]
+title = "Without a framework"
+text = "Create the avatar for a name and render it."
+lang = "go"
+code = '''
+base, err := avatar.New(avatar.ConfigDefaults())
+if err != nil {
+	log.Fatal(err)
+}
+a, err := base.Create("Jane Doe")
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println(a.SVG())
+'''
+
+[[example]]
+title = "In a Laravel for Go application"
+text = "Register the package, then ask for the base avatar from a handler."
+lang = "go"
+code = '''
+Packages: []laravel.Package{laravelavatar.New()},
+
+a, err := laravelavatar.From(ctx).Create("Jane Doe")
+if err != nil {
+	return web.Fail(err)
+}
+src, err := laravelavatar.Base64(ctx, a) // a PNG data URI, cached for a day
+'''

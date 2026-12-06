@@ -1,0 +1,531 @@
+package laravelavatar
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"math"
+	"path"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/bowerbird-si/laravel-go-avatar"
+	"go.laravel.com/storage"
+)
+
+// cleanupLockName is the cache lock that lets one cleanup run at a time across
+// every process that shares the cache store.
+const cleanupLockName = "avatar-storage-cleanup"
+
+// fileInfo is a stored file as the cleanup sees it.
+type fileInfo struct {
+	Path     string
+	Size     int64
+	Modified time.Time
+}
+
+// list returns the files under dir, sorted by path, and only those: cleanup
+// never touches a file outside its directory.
+func (s *Store) list(ctx context.Context, disk *storage.Disk, dir string) ([]fileInfo, error) {
+	var files []fileInfo
+	prefix := dir + "/"
+	for p, err := range disk.AllFiles(ctx, dir) {
+		if err != nil {
+			return nil, err
+		}
+		if !strings.HasPrefix(p, prefix) {
+			continue
+		}
+		meta, err := disk.Stat(ctx, p)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // removed since the listing
+		}
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, fileInfo{Path: p, Size: meta.Size, Modified: meta.LastModified})
+	}
+	slices.SortFunc(files, func(a, b fileInfo) int { return strings.Compare(a.Path, b.Path) })
+	return files, nil
+}
+
+func (s *Store) totalBytes(ctx context.Context, disk *storage.Disk) (int64, error) {
+	files, err := s.list(ctx, disk, s.svc.settings.directory)
+	if err != nil {
+		return 0, err
+	}
+	var total int64
+	for _, f := range files {
+		total += f.Size
+	}
+	return total, nil
+}
+
+// CleanupAge removes the export directory's files older than maxAge, PHP's
+// HDAvatarResponse::cleanup. A maxAge of zero or less removes nothing.
+func (s *Store) CleanupAge(ctx context.Context, maxAge time.Duration) ([]string, error) {
+	if maxAge <= 0 {
+		return nil, nil
+	}
+	disk, err := s.svc.disk(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.removeOlder(ctx, disk, s.svc.settings.exportDir, maxAge)
+}
+
+// removeOlder deletes the files of dir modified before now minus maxAge.
+func (s *Store) removeOlder(ctx context.Context, disk *storage.Disk, dir string, maxAge time.Duration) ([]string, error) {
+	if maxAge <= 0 {
+		return nil, nil
+	}
+	files, err := s.list(ctx, disk, dir)
+	if err != nil {
+		return nil, err
+	}
+	cutoff := s.svc.settings.clock().Add(-maxAge)
+	var removed []string
+	for _, f := range files {
+		if !f.Modified.Before(cutoff) {
+			continue
+		}
+		if err := disk.Delete(ctx, f.Path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return removed, err
+		}
+		removed = append(removed, f.Path)
+	}
+	return removed, nil
+}
+
+// CleanupReport lists what [Store.Cleanup] removed, in the order it ran.
+type CleanupReport struct {
+	Old        []string
+	OverQuota  []string
+	Duplicates []string
+}
+
+// Cleanup brings the storage directory back within its limits, PHP's
+// StorageOptimization::performCleanup: files past the max age go first, then
+// the largest files until at most 80% of the cap remains, then duplicate
+// contents, of which the oldest copy stays. A cap of zero or less skips the
+// quota step. One cleanup runs at a time across the processes sharing the
+// cache store; another that is running returns [ErrCleanupInProgress].
+func (s *Store) Cleanup(ctx context.Context) (CleanupReport, error) {
+	disk, err := s.svc.disk(ctx)
+	if err != nil {
+		return CleanupReport{}, err
+	}
+	return s.cleanup(ctx, disk)
+}
+
+func (s *Store) cleanup(ctx context.Context, disk *storage.Disk) (CleanupReport, error) {
+	c, err := s.svc.cache(ctx)
+	if err != nil {
+		return CleanupReport{}, err
+	}
+	lock := c.Lock(cleanupLockName, 10*time.Minute)
+	acquired, err := lock.Acquire(ctx)
+	if err != nil {
+		return CleanupReport{}, err
+	}
+	if !acquired {
+		return CleanupReport{}, ErrCleanupInProgress
+	}
+	defer func() { _, _ = lock.Release(context.WithoutCancel(ctx)) }()
+
+	report := CleanupReport{}
+	if report.Old, err = s.removeOlder(ctx, disk, s.svc.settings.directory, s.svc.settings.maxAge); err != nil {
+		return report, err
+	}
+	if report.OverQuota, err = s.removeOverQuota(ctx, disk); err != nil {
+		return report, err
+	}
+	report.Duplicates, err = s.removeDuplicates(ctx, disk)
+	return report, err
+}
+
+// removeOverQuota deletes the largest files of the storage directory until it
+// holds at most 80% of the cap, largest first. Without a cap, or under it,
+// nothing goes.
+func (s *Store) removeOverQuota(ctx context.Context, disk *storage.Disk) ([]string, error) {
+	limit := s.svc.settings.maxBytes
+	if limit <= 0 {
+		return nil, nil
+	}
+	files, err := s.list(ctx, disk, s.svc.settings.directory)
+	if err != nil {
+		return nil, err
+	}
+	var total int64
+	for _, f := range files {
+		total += f.Size
+	}
+	if total <= limit {
+		return nil, nil
+	}
+	slices.SortStableFunc(files, func(a, b fileInfo) int {
+		if a.Size != b.Size {
+			return int(b.Size - a.Size) // largest first
+		}
+		return strings.Compare(a.Path, b.Path)
+	})
+	target := limit * 80 / 100
+	var removed []string
+	for _, f := range files {
+		if total <= target {
+			break
+		}
+		if err := disk.Delete(ctx, f.Path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return removed, err
+		}
+		total -= f.Size
+		removed = append(removed, f.Path)
+	}
+	return removed, nil
+}
+
+// removeDuplicates deletes files with the same content as an earlier file,
+// keeping the earlier one unless the later one is strictly older. Files larger
+// than [avatar.MaxDuplicateHashBytes] are not compared.
+func (s *Store) removeDuplicates(ctx context.Context, disk *storage.Disk) ([]string, error) {
+	files, err := s.list(ctx, disk, s.svc.settings.directory)
+	if err != nil {
+		return nil, err
+	}
+	kept := map[string]fileInfo{}
+	var removed []string
+	for _, f := range files {
+		if f.Size > avatar.MaxDuplicateHashBytes {
+			continue
+		}
+		content, err := disk.Get(ctx, f.Path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return removed, err
+		}
+		hash := contentDigest(content)
+		earlier, seen := kept[hash]
+		if !seen {
+			kept[hash] = f
+			continue
+		}
+		duplicate := f.Path
+		if !f.Modified.After(earlier.Modified) {
+			duplicate = earlier.Path
+			kept[hash] = f
+		}
+		if err := disk.Delete(ctx, duplicate); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return removed, err
+		}
+		removed = append(removed, duplicate)
+	}
+	return removed, nil
+}
+
+// contentDigest identifies a file's contents for the duplicate cleanup.
+func contentDigest(content []byte) string {
+	sum := sha256.Sum256(content)
+	return hex.EncodeToString(sum[:])
+}
+
+// OptimizeReport is what [Store.Optimize] returns.
+type OptimizeReport struct {
+	Before       StorageStats
+	After        StorageStats
+	FilesRemoved int
+	BytesSaved   int64
+	PercentSaved float64
+}
+
+// Optimize runs a cleanup and reports what it saved, PHP's
+// HDAvatar::optimizeStorage.
+func (s *Store) Optimize(ctx context.Context) (OptimizeReport, error) {
+	before, err := s.Stats(ctx)
+	if err != nil {
+		return OptimizeReport{}, err
+	}
+	report, err := s.Cleanup(ctx)
+	if err != nil {
+		return OptimizeReport{}, err
+	}
+	after, err := s.Stats(ctx)
+	if err != nil {
+		return OptimizeReport{}, err
+	}
+	saved := before.Bytes - after.Bytes
+	return OptimizeReport{
+		Before: before, After: after,
+		FilesRemoved: len(report.Old) + len(report.OverQuota) + len(report.Duplicates),
+		BytesSaved:   saved,
+		PercentSaved: percent(saved, before.Bytes),
+	}, nil
+}
+
+// StorageStats describes the storage directory.
+type StorageStats struct {
+	Files        int
+	Bytes        int64
+	ByFormat     map[string]int
+	LimitBytes   int64
+	UsagePercent float64
+}
+
+// Stats measures the storage directory from the disk itself, as PHP's
+// getStorageStatistics reports cached counters.
+func (s *Store) Stats(ctx context.Context) (StorageStats, error) {
+	disk, err := s.svc.disk(ctx)
+	if err != nil {
+		return StorageStats{}, err
+	}
+	return s.stats(ctx, disk)
+}
+
+func (s *Store) stats(ctx context.Context, disk *storage.Disk) (StorageStats, error) {
+	stats := StorageStats{ByFormat: map[string]int{}, LimitBytes: max(s.svc.settings.maxBytes, 0)}
+	files, err := s.list(ctx, disk, s.svc.settings.directory)
+	if err != nil {
+		return stats, err
+	}
+	for _, f := range files {
+		stats.Files++
+		stats.Bytes += f.Size
+		stats.ByFormat[strings.TrimPrefix(path.Ext(f.Path), ".")]++
+	}
+	if stats.LimitBytes > 0 {
+		stats.UsagePercent = percent(stats.Bytes, stats.LimitBytes)
+	}
+	return stats, nil
+}
+
+// AvatarInfo describes an avatar and the package's configuration, PHP's
+// HDAvatar::getAvatarInfo. Unlike PHP, the initials are the avatar's.
+type AvatarInfo struct {
+	Name         string
+	Initials     string
+	Width        int
+	Height       int
+	FontSize     float64
+	Background   string
+	Foreground   string
+	Shape        avatar.Shape
+	Border       avatar.BorderStyle
+	Hash         string
+	HD           bool
+	CacheEnabled bool
+	Disk         string
+	Directory    string
+	Sizes        []string
+	Estimates    avatar.FileSizeEstimates
+}
+
+// Info returns the avatar's description; see [AvatarInfo].
+func (s *Store) Info(ctx context.Context, a avatar.Avatar) AvatarInfo {
+	sizes := make([]string, 0, len(s.svc.settings.sizes))
+	for _, size := range s.svc.settings.sizes {
+		sizes = append(sizes, size.Name)
+	}
+	return AvatarInfo{
+		Name: a.Name(), Initials: a.Initials(),
+		Width: a.Width(), Height: a.Height(), FontSize: a.FontSize(),
+		Background: a.Background(), Foreground: a.Foreground(), Shape: a.Shape(), Border: a.Border(),
+		Hash: a.ContentHash(), HD: s.svc.settings.hd, CacheEnabled: s.svc.settings.cacheOn,
+		Disk: s.svc.settings.disk, Directory: s.svc.settings.directory, Sizes: sizes,
+		Estimates: a.EstimateFileSizes(),
+	}
+}
+
+// APIPayload is the JSON shape of [Store.API], PHP's HDAvatar::apiResponse.
+type APIPayload struct {
+	Success   bool      `json:"success"`
+	Data      APIData   `json:"data"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
+// APIData is the "data" object of an [APIPayload].
+type APIData struct {
+	Avatar   APIAvatar   `json:"avatar"`
+	Metadata APIMetadata `json:"metadata"`
+}
+
+// APIAvatar is the "avatar" object of an [APIPayload].
+type APIAvatar struct {
+	Name           string            `json:"name"`
+	Initials       string            `json:"initials"`
+	URL            string            `json:"url"`
+	Placeholder    string            `json:"placeholder"`
+	ResponsiveURLs map[string]string `json:"responsive_urls"`
+}
+
+// APIMetadata is the "metadata" object of an [APIPayload].
+type APIMetadata struct {
+	Size       string     `json:"size"`
+	Format     string     `json:"format"`
+	Dimensions Dimensions `json:"dimensions"`
+	Hash       string     `json:"hash"`
+	CacheKey   string     `json:"cache_key"`
+}
+
+// Dimensions is a width and a height in pixels.
+type Dimensions struct {
+	Width  int `json:"width"`
+	Height int `json:"height"`
+}
+
+// API builds the JSON payload of an avatar for an API endpoint: the stored
+// file, a blurred placeholder and the files per responsive size. A size that
+// is not a responsive size leaves the avatar's dimensions, as in PHP. On a
+// disk without public URLs the fields hold the file paths instead.
+func (s *Store) API(ctx context.Context, a avatar.Avatar, format avatar.Format, size string) (APIPayload, error) {
+	sized, err := s.resize(a, size)
+	if err != nil {
+		return APIPayload{}, err
+	}
+	stored, err := s.CachedOrStore(ctx, sized, format)
+	if err != nil {
+		return APIPayload{}, err
+	}
+	var placeholder string
+	err = s.svc.render(ctx, func() (err error) {
+		placeholder, err = sized.Placeholder(64, 64)
+		return err
+	})
+	if err != nil {
+		return APIPayload{}, err
+	}
+	urls := map[string]string{}
+	for _, known := range s.svc.settings.sizes {
+		urls[known.Name], err = s.address(ctx, sized, format, known.Name)
+		if err != nil {
+			return APIPayload{}, err
+		}
+	}
+	address := stored.URL
+	if address == "" {
+		address = stored.Path
+	}
+	cacheKey := "avatar_url_" + s.locationKey(sized, format, mustFingerprint())
+	return APIPayload{
+		Success: true,
+		Data: APIData{
+			Avatar: APIAvatar{
+				Name: sized.Name(), Initials: sized.Initials(), URL: address,
+				Placeholder: placeholder, ResponsiveURLs: urls,
+			},
+			Metadata: APIMetadata{
+				Size: size, Format: format.String(),
+				Dimensions: Dimensions{Width: sized.Width(), Height: sized.Height()},
+				Hash:       sized.ContentHash(), CacheKey: cacheKey,
+			},
+		},
+		Timestamp: s.svc.settings.clock(),
+	}, nil
+}
+
+// address is a stored file's public URL, or its path when the disk has none.
+func (s *Store) address(ctx context.Context, a avatar.Avatar, format avatar.Format, size string) (string, error) {
+	p, err := s.CachedKey(ctx, a, format, size)
+	if err != nil {
+		return "", err
+	}
+	disk, err := s.svc.disk(ctx)
+	if err != nil {
+		return "", err
+	}
+	url, err := publicURL(ctx, disk, p)
+	if err != nil {
+		return "", err
+	}
+	if url == "" {
+		return p, nil
+	}
+	return url, nil
+}
+
+func mustFingerprint() string {
+	fingerprint, err := avatar.EncodeFingerprint()
+	if err != nil {
+		panic("avatar: the empty encode options are always valid: " + err.Error())
+	}
+	return fingerprint
+}
+
+// HealthReport is what [Store.Health] returns, PHP's HDAvatar::healthCheck.
+type HealthReport struct {
+	Status     string
+	Checks     map[string]bool
+	Warnings   []string
+	Statistics StorageStats
+}
+
+// Health probes the disk and the cache and measures the storage directory.
+// The status is "healthy" when every check passes, "degraded" when one or two
+// fail, and "unhealthy" when more fail.
+func (s *Store) Health(ctx context.Context) (HealthReport, error) {
+	disk, err := s.svc.disk(ctx)
+	if err != nil {
+		return HealthReport{}, err
+	}
+	report := HealthReport{Checks: map[string]bool{}}
+	stats, err := s.stats(ctx, disk)
+	report.Statistics = stats
+	report.Checks["storage_accessible"] = err == nil && disk.MakeDirectory(ctx, s.svc.settings.directory) == nil
+	report.Checks["cache_functional"] = s.cacheWorks(ctx)
+	report.Checks["within_storage_limits"] = stats.LimitBytes <= 0 || stats.UsagePercent < 90
+	// PNG, JPEG and WebP encode in process, with no driver to be missing.
+	report.Checks["export_formats_supported"] = true
+
+	failed := 0
+	for _, ok := range report.Checks {
+		if !ok {
+			failed++
+		}
+	}
+	report.Status = "healthy"
+	if failed > 0 {
+		report.Status = "degraded"
+	}
+	if failed > 2 {
+		report.Status = "unhealthy"
+	}
+	if stats.LimitBytes > 0 && stats.UsagePercent >= 90 {
+		report.Warnings = append(report.Warnings, fmt.Sprintf("Storage usage is at %.0f%% - cleanup recommended", math.Floor(stats.UsagePercent)))
+	}
+	if stats.Files > 10000 {
+		report.Warnings = append(report.Warnings, fmt.Sprintf("Large number of cached files (%d) - consider cleanup", stats.Files))
+	}
+	return report, nil
+}
+
+// cacheWorks stores and reads back a probe value.
+func (s *Store) cacheWorks(ctx context.Context) bool {
+	c, err := s.svc.cache(ctx)
+	if err != nil {
+		return false
+	}
+	var nonce [8]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return false
+	}
+	key := "avatar_health_" + hex.EncodeToString(nonce[:])
+	if err := c.Put(ctx, key, "ok", time.Minute); err != nil {
+		return false
+	}
+	value, found, err := c.Get[string](ctx, key)
+	_ = c.Forget(ctx, key)
+	return err == nil && found && value == "ok"
+}
+
+// percent is part over total, rounded to two decimals, and zero for a zero total.
+func percent(part, total int64) float64 {
+	if total <= 0 {
+		return 0
+	}
+	return math.Round(float64(part)/float64(total)*10000) / 100
+}

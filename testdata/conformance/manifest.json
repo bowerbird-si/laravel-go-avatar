@@ -1,0 +1,47 @@
+{
+    "format_version": 1,
+    "generator": "conformance/php/generate.php",
+    "php": "8.5",
+    "precision": 14,
+    "locale": "C.UTF-8",
+    "timezone": "UTC",
+    "packages": {
+        "intervention/gif": "5.0.2",
+        "intervention/image": "4.4.2",
+        "laravel/framework": "v13.45.0",
+        "laravolt/avatar": "8.0.2",
+        "voku/portable-ascii": "2.1.1"
+    },
+    "upstream": {
+        "package": "laravolt/avatar",
+        "version": "8.0.2",
+        "commit": "321bd18587224e50bed9d9964dfb1e0c47663ccf"
+    },
+    "fonts": {
+        "OpenSans-Bold.ttf": {
+            "sha256": "5894a3649b213cf5b2d673b6e7a871815fd1d120fa68a463592f27db14eae323",
+            "license": "Apache-2.0",
+            "bundled_in_ports": true
+        },
+        "rockwell.ttf": {
+            "sha256": "e00b9c80f55ddf4dfcbf22033222de2a8d8916ea5cb41cf7d47599d4e2418f11",
+            "license": "Proprietary (Adobe/Monotype)",
+            "bundled_in_ports": false
+        }
+    },
+    "case_count": 146,
+    "files": {
+        "config.json": "e013f72272fb8f9f700185932a1fcdba40459f3d169829147b98dc09a02e31f4",
+        "gravatar.json": "9859cf71d6944d92e930644e345dea52522fde67676e4580b3ecf048d2141ed9",
+        "hd.json": "3b8758efa7745421e4b82a2179a42c1dec437a2041fe7ac58c50deb41eb3fcbf",
+        "initials.json": "786b4658b53e594eedee320f0fe99bf2810e80c0b327c7813dca2441e11f17db",
+        "raster.json": "10e2f5857b02fa8b4a5d5cca0535a7e0ef151ed45ab010f09b4e3c7cf83e08a2",
+        "raster_ref/circle_100.png": "b06b7cccee23acd368e06b05ef6fab596de5efca6c2392b3b0e980e9dfc514f8",
+        "raster_ref/circle_120x80.png": "6df217e858af9d445117bc6576c44bfe1467f1589f01dd20fb65eaa7a809d9ba",
+        "raster_ref/empty_64.png": "3663a0c9d9de879aa101e523f0e883cc59a70eb938176d42c5ff27feef17de4c",
+        "raster_ref/square_100.png": "3c541c45092c1170def84d036aaaecb5bf38dd8a5e86bf939874dd8730b37d16",
+        "raster_ref/zero_64.png": "773561315d55caa7147cf9825aebcbbe55614a3b1896a65e3d63be96f5c74c31",
+        "selection.json": "0aa1848803c528a8b28e5b516ec22d66209e9a5d5e2832a78f84de3ba5f91eec",
+        "svg.json": "037a631739a5505136cf675848fb9f8c8484c662e4653b350a595d9d397daea4"
+    }
+}

@@ -12,8 +12,8 @@ url = "https://github.com/laravolt/avatar"
 [fixtures]
 # The fixtures come from their owner, another port of the same package. `scripts/kit parity sync`
 # copies them into `path` and copies the owner's count here; the owner's ability ids are shared.
-count = 0
-source = "github.com/bowerbird-si/laravel-rust-avatar@4649ffd773194eda938dbd4543a1f442f60df007:conformance/fixtures"
+count = 146
+source = "github.com/bowerbird-si/laravel-rust-avatar@c62da3de1790b6bda397d6bcb4964609d4ea1ae2:conformance/fixtures"
 path = "testdata/conformance"
 
 [parity]
@@ -24,7 +24,397 @@ verified = 2026-12-04
 # row's status and tests for this port; the ids stay the owner's.
 
 [[ability]]
-id = "example"
-upstream = "Replace with the first ability of laravolt/avatar"
+id = "avatar.construct"
+upstream = "Avatar::__construct"
 status = "planned"
 core = true
+
+[[ability]]
+id = "avatar.create"
+upstream = "Avatar::create"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.apply-theme"
+upstream = "Avatar::applyTheme"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.add-theme"
+upstream = "Avatar::addTheme"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.set-theme"
+upstream = "Avatar::setTheme"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.selection.deterministic"
+upstream = "Avatar::getRandomElement"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.generator.interface"
+upstream = "GeneratorInterface::make and Avatar::setGenerator"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.initials.single-word"
+upstream = "DefaultGenerator::make (single word)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.initials.multi-word"
+upstream = "DefaultGenerator::make (multi word)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.initials.empty"
+upstream = "DefaultGenerator::make (empty string)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.initials.email"
+upstream = "DefaultGenerator::setName (email parsing)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.initials.ascii"
+upstream = "DefaultGenerator::make (ascii transliteration)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.initials.uppercase"
+upstream = "DefaultGenerator::make (uppercase)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.initials.rtl"
+upstream = "DefaultGenerator::make (rtl codepoint reversal)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.attr.set-background"
+upstream = "AttributeSetter::setBackground"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.attr.set-foreground"
+upstream = "AttributeSetter::setForeground"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.attr.set-dimension"
+upstream = "AttributeSetter::setDimension"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.attr.set-responsive"
+upstream = "AttributeSetter::setResponsive"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.attr.set-font-size"
+upstream = "AttributeSetter::setFontSize"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.attr.set-font-family"
+upstream = "AttributeSetter::setFontFamily"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.attr.set-border"
+upstream = "AttributeSetter::setBorder"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.attr.set-border-radius"
+upstream = "AttributeSetter::setBorderRadius"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.attr.set-shape"
+upstream = "AttributeSetter::setShape"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.attr.set-chars"
+upstream = "AttributeSetter::setChars"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.attr.set-font"
+upstream = "AttributeSetter::setFont"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.attr.getters"
+upstream = "getBackground, getForeground, getShape, getInitial"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.attr.get-attribute"
+upstream = "AttributeGetter::getAttribute"
+status = "planned"
+core = false
+
+[[ability]]
+id = "avatar.svg.circle"
+upstream = "Avatar::toSvg (circle)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.svg.square"
+upstream = "Avatar::toSvg (square)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.svg.responsive"
+upstream = "Avatar::toSvg (responsive)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.svg.font-family"
+upstream = "Avatar::toSvg (font-family)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.svg.escaping"
+upstream = "Avatar::escapeSvg"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.svg.unknown-shape"
+upstream = "Avatar::toSvg (unknown shape)"
+status = "planned"
+core = false
+
+[[ability]]
+id = "avatar.raster.build"
+upstream = "Avatar::buildAvatar"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.raster.base64"
+upstream = "Avatar::toBase64 (with caching)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.raster.to-string"
+upstream = "Avatar::__toString"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.raster.save"
+upstream = "Avatar::save"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.raster.image-object"
+upstream = "Avatar::getImageObject"
+status = "planned"
+core = false
+
+[[ability]]
+id = "avatar.raster.fonts"
+upstream = "config.fonts bundled font assets"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.gravatar.url"
+upstream = "Avatar::toGravatar"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.gravatar.params"
+upstream = "Avatar::toGravatar (query parameters)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.config.driver"
+upstream = "config.php driver (IMAGE_DRIVER)"
+status = "planned"
+core = false
+
+[[ability]]
+id = "avatar.config.cache"
+upstream = "config.php cache.{enabled,key_prefix,duration}"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.config.generator"
+upstream = "config.php generator"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.config.visual"
+upstream = "config.php visual defaults and palettes"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.config.themes"
+upstream = "config.php theme and predefined themes"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.laravel.provider"
+upstream = "Laravolt\\Avatar\\ServiceProvider"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.laravel.facade"
+upstream = "Laravolt\\Avatar\\Facade"
+status = "planned"
+core = true
+
+[[ability]]
+id = "avatar.laravel.lumen"
+upstream = "Laravolt\\Avatar\\LumenServiceProvider"
+status = "planned"
+core = false
+
+[[ability]]
+id = "avatar.hd.config"
+upstream = "config-hd.php active HD and storage keys"
+status = "planned"
+core = false
+
+[[ability]]
+id = "avatar.hd.config-unused"
+upstream = "config-hd.php declared-only keys"
+status = "planned"
+core = false
+
+[[ability]]
+id = "avatar.hd.create"
+upstream = "HDAvatarResponse::createHD, setHDMode, setQuality, setResponsiveSize"
+status = "planned"
+core = false
+
+[[ability]]
+id = "avatar.hd.export"
+upstream = "HDAvatarResponse::export, exportMultiple, exportResponsive, exportedFiles"
+status = "planned"
+core = false
+
+[[ability]]
+id = "avatar.hd.response"
+upstream = "HDAvatarResponse::toResponse"
+status = "planned"
+core = false
+
+[[ability]]
+id = "avatar.hd.cached-url"
+upstream = "HDAvatarResponse::getCachedUrl"
+status = "planned"
+core = false
+
+[[ability]]
+id = "avatar.hd.placeholder"
+upstream = "HDAvatarResponse::toPlaceholder"
+status = "planned"
+core = false
+
+[[ability]]
+id = "avatar.hd.batch-export"
+upstream = "HDAvatarResponse::batchExport"
+status = "planned"
+core = false
+
+[[ability]]
+id = "avatar.hd.cleanup-stats"
+upstream = "HDAvatarResponse::cleanup and getStorageStats"
+status = "planned"
+core = false
+
+[[ability]]
+id = "avatar.export.image"
+upstream = "ImageExport::exportImage, options, formats, stats"
+status = "planned"
+core = false
+
+[[ability]]
+id = "avatar.export.responsive-bulk"
+upstream = "ImageExport::exportResponsiveSizes and bulkExport"
+status = "planned"
+core = false
+
+[[ability]]
+id = "avatar.export.watermark"
+upstream = "ImageExport::exportWithWatermark"
+status = "planned"
+core = false
+
+[[ability]]
+id = "avatar.export.sprite-sheet"
+upstream = "ImageExport::exportSpriteSheet and HDAvatar::createSpriteSheet"
+status = "planned"
+core = false
+
+[[ability]]
+id = "avatar.storage.store"
+upstream = "StorageOptimization::storeOptimized, batchStoreOptimized, config setters/getters"
+status = "planned"
+core = false
+
+[[ability]]
+id = "avatar.storage.cached-url"
+upstream = "StorageOptimization::getCachedOrGenerate"
+status = "planned"
+core = false
+
+[[ability]]
+id = "avatar.storage.cleanup"
+upstream = "StorageOptimization::performCleanup, getStorageStatistics, getStorageMetrics"
+status = "planned"
+core = false
+
+[[ability]]
+id = "avatar.hd.orchestration"
+upstream = "HDAvatar::createAndExport, batchCreateAndExport, exportAllFormats, getAvatarInfo, optimizeStorage, apiResponse, healthCheck"
+status = "planned"
+core = false

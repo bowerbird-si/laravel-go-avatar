@@ -565,6 +565,7 @@ status = "covered"
 core = false
 tests = [
   "laravelavatar/laravelavatar_test.go::TestStoreHDWorkflows",
+  "laravelavatar/laravelavatar_test.go::TestStoreBatchQualityAndDirectories",
   "testdata/conformance/hd.json#hd-response-defaults-and-setters",
 ]
 
@@ -573,7 +574,7 @@ id = "avatar.hd.export"
 upstream = "HDAvatarResponse::export, exportMultiple, exportResponsive, exportedFiles"
 status = "diverged"
 core = false
-reason = "export, exportMultiple and exportResponsive write their files. Under Intervention Image 4, PHP's throw an Error before writing anything, because Image::toPng() no longer exists."
+reason = "export, exportMultiple and exportResponsive write their files. Under Intervention Image 4, PHP's throw an Error before writing anything, because Image::toPng() no longer exists. The store keeps no list of exported files: every method returns the files it wrote."
 tests = [
   "laravelavatar/laravelavatar_test.go::TestStoreHDWorkflows",
   "testdata/conformance/hd.json#hd-response-export-v4-error",
@@ -588,6 +589,7 @@ core = false
 reason = "toResponse returns the image as a response with the same cache headers. Under Intervention Image 4, PHP's throws an Error for every format it supports; an unsupported format is an error in both."
 tests = [
   "laravelavatar/laravelavatar_test.go::TestResponses",
+  "laravelavatar/laravelavatar_test.go::TestPrivateDiskAndResponses",
   "testdata/conformance/hd.json#hd-response-to-response-invalid-format",
 ]
 
@@ -620,6 +622,7 @@ core = false
 reason = "batchExport writes one file per name at the responsive size. PHP's throws an Error under Intervention Image 4, because Image::toPng() no longer exists."
 tests = [
   "laravelavatar/laravelavatar_test.go::TestStoreHDWorkflows",
+  "laravelavatar/laravelavatar_test.go::TestStoreBatchQualityAndDirectories",
   "testdata/conformance/hd.json#hd-response-batch-export-v4-error",
 ]
 
@@ -688,6 +691,7 @@ reason = "storeOptimized and batchStoreOptimized store every avatar, but name fi
 tests = [
   "laravelavatar/laravelavatar_test.go::TestStoreDiskDirectoryKeysAndAPI",
   "laravelavatar/laravelavatar_test.go::TestStoreHDWorkflows",
+  "laravelavatar/laravelavatar_test.go::TestStoreBatchQualityAndDirectories",
   "testdata/conformance/hd.json#storage-config-and-filename-and-cache-key",
 ]
 
@@ -704,8 +708,9 @@ tests = [
 [[ability]]
 id = "avatar.storage.cleanup"
 upstream = "StorageOptimization::performCleanup, getStorageStatistics, getStorageMetrics"
-status = "covered"
+status = "diverged"
 core = false
+reason = "performCleanup and getStorageStatistics match PHP. getStorageMetrics has no counterpart: Stats measures the directory on every call, and nothing is cached under avatar_storage_metrics."
 tests = [
   "laravelavatar/laravelavatar_test.go::TestStoreCleanupOldQuotaAndDuplicates",
   "laravelavatar/laravelavatar_test.go::TestStoreUnlimitedQuota",

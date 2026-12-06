@@ -17,404 +17,713 @@ source = "github.com/bowerbird-si/laravel-rust-avatar@c62da3de1790b6bda397d6bcb4
 path = "testdata/conformance"
 
 [parity]
-level = "partial"
-verified = 2026-12-04
+level = "full"
+verified = 2026-12-06
 
 # The ability rows come from the owner: `scripts/kit parity sync` adds them as planned rows. Set each
 # row's status and tests for this port; the ids stay the owner's.
+#
+# Test paths are relative to the repository root:
+#   conformance_test.go::TestConformanceSVG            a test function
+#   testdata/conformance/svg.json#svg-circle-standard  a case of the shared fixtures
 
 [[ability]]
 id = "avatar.construct"
 upstream = "Avatar::__construct"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceSelection",
+  "conformance_hd_test.go::TestConformanceConfigDefaults",
+  "testdata/conformance/selection.json#selection-standalone-defaults",
+  "testdata/conformance/selection.json#selection-laravel-config-defaults",
+]
 
 [[ability]]
 id = "avatar.create"
 upstream = "Avatar::create"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceSelection",
+  "conformance_hd_test.go::TestExportFiles",
+  "testdata/conformance/selection.json#selection-repeated-create-state-persistence",
+]
 
 [[ability]]
 id = "avatar.apply-theme"
 upstream = "Avatar::applyTheme"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceSelection",
+  "testdata/conformance/selection.json#selection-theme-wildcard-and-override",
+]
 
 [[ability]]
 id = "avatar.add-theme"
 upstream = "Avatar::addTheme"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceSelection",
+  "testdata/conformance/selection.json#selection-add-theme-and-apply-theme",
+]
 
 [[ability]]
 id = "avatar.set-theme"
 upstream = "Avatar::setTheme"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceSelection",
+  "testdata/conformance/selection.json#selection-theme-unknown-array-fallback",
+  "testdata/conformance/selection.json#selection-theme-runtime-wildcard-noop",
+]
 
 [[ability]]
 id = "avatar.selection.deterministic"
 upstream = "Avatar::getRandomElement"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceSelection",
+  "testdata/conformance/selection.json#selection-deterministic-name-aa-vs-aaa",
+  "testdata/conformance/selection.json#selection-associative-array-order",
+]
 
 [[ability]]
 id = "avatar.generator.interface"
 upstream = "GeneratorInterface::make and Avatar::setGenerator"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceInitials",
+  "testdata/conformance/initials.json#initials-custom-generator-args",
+]
 
 [[ability]]
 id = "avatar.initials.single-word"
 upstream = "DefaultGenerator::make (single word)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceInitials",
+  "testdata/conformance/initials.json#initials-single-word-default",
+  "testdata/conformance/initials.json#initials-single-word-multibyte",
+]
 
 [[ability]]
 id = "avatar.initials.multi-word"
 upstream = "DefaultGenerator::make (multi word)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceInitials",
+  "testdata/conformance/initials.json#initials-multi-word-three-truncate",
+  "testdata/conformance/initials.json#initials-multi-word-double-space",
+]
 
 [[ability]]
 id = "avatar.initials.empty"
 upstream = "DefaultGenerator::make (empty string)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceInitials",
+  "testdata/conformance/initials.json#initials-empty-string",
+  "testdata/conformance/initials.json#initials-null-input",
+  "testdata/conformance/initials.json#initials-spaces-only",
+]
 
 [[ability]]
 id = "avatar.initials.email"
 upstream = "DefaultGenerator::setName (email parsing)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceInitials",
+  "testdata/conformance/initials.json#initials-email-sweep",
+  "testdata/conformance/initials.json#initials-email-quoted-at",
+]
 
 [[ability]]
 id = "avatar.initials.ascii"
 upstream = "DefaultGenerator::make (ascii transliteration)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceInitials",
+  "testdata/conformance/initials.json#initials-ascii-sweep",
+  "testdata/conformance/initials.json#initials-ascii-ligatures",
+]
 
 [[ability]]
 id = "avatar.initials.uppercase"
 upstream = "DefaultGenerator::make (uppercase)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceInitials",
+  "testdata/conformance/initials.json#initials-uppercase-with-ascii",
+  "testdata/conformance/initials.json#initials-uppercase-non-ascii-eszett",
+]
 
 [[ability]]
 id = "avatar.initials.rtl"
 upstream = "DefaultGenerator::make (rtl codepoint reversal)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceInitials",
+  "testdata/conformance/initials.json#initials-rtl-arabic",
+  "testdata/conformance/initials.json#initials-rtl-three-words",
+]
 
 [[ability]]
 id = "avatar.attr.set-background"
 upstream = "AttributeSetter::setBackground"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceSelection",
+  "testdata/conformance/selection.json#selection-setters-and-getters",
+]
 
 [[ability]]
 id = "avatar.attr.set-foreground"
 upstream = "AttributeSetter::setForeground"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceSelection",
+  "testdata/conformance/selection.json#selection-setters-and-getters",
+]
 
 [[ability]]
 id = "avatar.attr.set-dimension"
 upstream = "AttributeSetter::setDimension"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceSVG",
+  "testdata/conformance/selection.json#selection-setters-and-getters",
+  "testdata/conformance/svg.json#svg-responsive-square",
+]
 
 [[ability]]
 id = "avatar.attr.set-responsive"
 upstream = "AttributeSetter::setResponsive"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceSVG",
+  "testdata/conformance/svg.json#svg-responsive-circle",
+]
 
 [[ability]]
 id = "avatar.attr.set-font-size"
 upstream = "AttributeSetter::setFontSize"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceSVG",
+  "testdata/conformance/svg.json#svg-float-precision-small-large-negzero",
+]
 
 [[ability]]
 id = "avatar.attr.set-font-family"
 upstream = "AttributeSetter::setFontFamily"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceSVG",
+  "testdata/conformance/svg.json#svg-font-family-lato",
+  "testdata/conformance/svg.json#svg-font-family-empty-omitted",
+]
 
 [[ability]]
 id = "avatar.attr.set-border"
 upstream = "AttributeSetter::setBorder"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceSVG",
+  "testdata/conformance/svg.json#svg-square-with-radius",
+  "testdata/conformance/svg.json#svg-border-color-foreground",
+]
 
 [[ability]]
 id = "avatar.attr.set-border-radius"
 upstream = "AttributeSetter::setBorderRadius"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceSVG",
+  "testdata/conformance/svg.json#svg-square-zero-border-zero-radius",
+]
 
 [[ability]]
 id = "avatar.attr.set-shape"
 upstream = "AttributeSetter::setShape"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceSVG",
+  "testdata/conformance/selection.json#selection-setters-and-getters",
+  "testdata/conformance/svg.json#svg-circle-zero-border",
+]
 
 [[ability]]
 id = "avatar.attr.set-chars"
 upstream = "AttributeSetter::setChars"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceInitials",
+  "testdata/conformance/initials.json#initials-single-word-chars-1",
+  "testdata/conformance/initials.json#initials-single-word-chars-negative",
+]
 
 [[ability]]
 id = "avatar.attr.set-font"
 upstream = "AttributeSetter::setFont"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceSelection",
+  "testdata/conformance/selection.json#selection-set-font-valid-and-invalid",
+]
 
 [[ability]]
 id = "avatar.attr.getters"
 upstream = "getBackground, getForeground, getShape, getInitial"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceSelection",
+  "conformance_hd_test.go::TestConformanceExportHelpers",
+  "testdata/conformance/selection.json#selection-setters-and-getters",
+]
 
 [[ability]]
 id = "avatar.attr.get-attribute"
 upstream = "AttributeGetter::getAttribute"
-status = "planned"
+status = "diverged"
 core = false
+reason = "PHP's getAttribute($key) reads any protected property by name; the port has typed getters (Name, Initials, Background, Foreground, Shape, Width, Height, Border, Font and the rest) instead."
 
 [[ability]]
 id = "avatar.svg.circle"
 upstream = "Avatar::toSvg (circle)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceSVG",
+  "testdata/conformance/svg.json#svg-circle-standard",
+  "testdata/conformance/svg.json#svg-circle-odd-non-square",
+]
 
 [[ability]]
 id = "avatar.svg.square"
 upstream = "Avatar::toSvg (square)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceSVG",
+  "testdata/conformance/svg.json#svg-square-with-radius",
+  "testdata/conformance/svg.json#svg-square-odd-non-square",
+]
 
 [[ability]]
 id = "avatar.svg.responsive"
 upstream = "Avatar::toSvg (responsive)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceSVG",
+  "testdata/conformance/svg.json#svg-responsive-square",
+]
 
 [[ability]]
 id = "avatar.svg.font-family"
 upstream = "Avatar::toSvg (font-family)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceSVG",
+  "testdata/conformance/svg.json#svg-font-family-zero-omitted",
+]
 
 [[ability]]
 id = "avatar.svg.escaping"
 upstream = "Avatar::escapeSvg"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceSVG",
+  "testdata/conformance/svg.json#svg-escaping-xml-chars-and-apos",
+  "testdata/conformance/svg.json#svg-escaping-quotes-in-attributes",
+  "testdata/conformance/svg.json#svg-escaping-malformed-utf8-sequences",
+]
 
 [[ability]]
 id = "avatar.svg.unknown-shape"
 upstream = "Avatar::toSvg (unknown shape)"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Shapes are a closed set: an unknown shape is an error when it is set, and \"Circle\" is the circle. PHP's SVG draws no shape for either and still returns the markup."
+tests = [
+  "conformance_test.go::TestConformanceSVG",
+  "testdata/conformance/svg.json#svg-unknown-shape-triangle",
+]
 
 [[ability]]
 id = "avatar.raster.build"
 upstream = "Avatar::buildAvatar"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceRasterRender",
+  "testdata/conformance/raster.json#raster-circle-opensans",
+  "testdata/conformance/raster.json#raster-square-opensans",
+  "testdata/conformance/raster.json#raster-non-square-circle",
+]
 
 [[ability]]
 id = "avatar.raster.base64"
 upstream = "Avatar::toBase64 (with caching)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_hd_test.go::TestConformanceRasterOutput",
+  "laravelavatar/laravelavatar_test.go::TestBase64CacheFollowsThePHPScenarios",
+  "testdata/conformance/raster.json#raster-cache-hit-and-miss",
+  "testdata/conformance/raster.json#raster-cache-incomplete-class-recovery",
+]
 
 [[ability]]
 id = "avatar.raster.to-string"
 upstream = "Avatar::__toString"
-status = "planned"
+status = "diverged"
 core = true
+reason = "A Go value has no string form, and PHP's (string) cast is toBase64(). Call Base64 or DataURI(PNGFormat); they return the same data URI and can report an error."
 
 [[ability]]
 id = "avatar.raster.save"
 upstream = "Avatar::save"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_hd_test.go::TestConformanceRasterOutput",
+  "testdata/conformance/raster.json#raster-save-png-jpg-webp",
+]
 
 [[ability]]
 id = "avatar.raster.image-object"
 upstream = "Avatar::getImageObject"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "conformance_hd_test.go::TestConformanceRasterOutput",
+  "conformance_hd_test.go::TestExportFiles",
+]
 
 [[ability]]
 id = "avatar.raster.fonts"
 upstream = "config.fonts bundled font assets"
-status = "planned"
+status = "diverged"
 core = true
+reason = "Only Open Sans Bold (Apache-2.0) is bundled. laravolt/avatar's rockwell.ttf is proprietary (Adobe/Monotype) and is not redistributed, so every name renders in Open Sans Bold where PHP would pick Rockwell for about half of them, unless other fonts are configured."
+tests = [
+  "conformance_hd_test.go::TestConformanceConfigDefaults",
+]
 
 [[ability]]
 id = "avatar.gravatar.url"
 upstream = "Avatar::toGravatar"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceGravatar",
+  "testdata/conformance/gravatar.json#gravatar-default-width-88",
+  "testdata/conformance/gravatar.json#gravatar-trim-and-ascii-lowercase",
+]
 
 [[ability]]
 id = "avatar.gravatar.params"
 upstream = "Avatar::toGravatar (query parameters)"
-status = "planned"
+status = "diverged"
 core = true
+reason = "Query keys and values are percent-encoded (RFC 3986). PHP concatenates them raw, so a value with & or = can add or replace parameters. The standard Gravatar parameters give the same URL."
+tests = [
+  "conformance_test.go::TestConformanceGravatar",
+  "testdata/conformance/gravatar.json#gravatar-param-sorted-keys",
+  "testdata/conformance/gravatar.json#gravatar-param-reserved-url-raw",
+]
 
 [[ability]]
 id = "avatar.config.driver"
 upstream = "config.php driver (IMAGE_DRIVER)"
-status = "planned"
+status = "diverged"
 core = false
+reason = "The image driver (gd or imagick) has no setting here: rasters come from the package's own Go renderer, with no C dependency, and there is no AVATAR_* variable or option for a driver."
 
 [[ability]]
 id = "avatar.config.cache"
 upstream = "config.php cache.{enabled,key_prefix,duration}"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "laravelavatar/laravelavatar_test.go::TestBase64CacheFollowsThePHPScenarios",
+  "laravelavatar/laravelavatar_test.go::TestOptionsBeatTheEnvironmentAndInvalidOnesFail",
+  "testdata/conformance/raster.json#raster-cache-disabled-and-duration",
+]
 
 [[ability]]
 id = "avatar.config.generator"
 upstream = "config.php generator"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceInitials",
+  "testdata/conformance/initials.json#initials-custom-generator-args",
+]
 
 [[ability]]
 id = "avatar.config.visual"
 upstream = "config.php visual defaults and palettes"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_hd_test.go::TestConformanceConfigDefaults",
+  "testdata/conformance/config.json#config-base-defaults",
+]
 
 [[ability]]
 id = "avatar.config.themes"
 upstream = "config.php theme and predefined themes"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_hd_test.go::TestConformanceConfigDefaults",
+  "conformance_test.go::TestConformanceSelection",
+  "testdata/conformance/config.json#config-base-defaults",
+  "testdata/conformance/selection.json#selection-theme-unknown-string-noop",
+]
 
 [[ability]]
 id = "avatar.laravel.provider"
 upstream = "Laravolt\\Avatar\\ServiceProvider"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "laravelavatar/laravelavatar_test.go::TestViewsRenderTheHelpers",
+  "laravelavatar/laravelavatar_test.go::TestOptionsBeatTheEnvironmentAndInvalidOnesFail",
+  "testdata/conformance/config.json#provider-laravel-metadata",
+]
 
 [[ability]]
 id = "avatar.laravel.facade"
 upstream = "Laravolt\\Avatar\\Facade"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "laravelavatar/laravelavatar_test.go::TestResponses",
+  "laravelavatar/laravelavatar_test.go::TestBase64CacheFollowsThePHPScenarios",
+]
 
 [[ability]]
 id = "avatar.laravel.lumen"
 upstream = "Laravolt\\Avatar\\LumenServiceProvider"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Lumen is a PHP-only framework. Laravel for Go has one package, which registers the same two bindings: the avatar and its generator."
 
 [[ability]]
 id = "avatar.hd.config"
 upstream = "config-hd.php active HD and storage keys"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "laravelavatar/laravelavatar_test.go::TestStoreHDWorkflows",
+  "laravelavatar/laravelavatar_test.go::TestOptionsBeatTheEnvironmentAndInvalidOnesFail",
+  "testdata/conformance/config.json#config-hd-defaults",
+]
 
 [[ability]]
 id = "avatar.hd.config-unused"
 upstream = "config-hd.php declared-only keys"
-status = "planned"
+status = "diverged"
 core = false
+reason = "config-hd.php declares keys that no PHP code reads (hd.antialiasing, hd.dpi, export.format, filename_pattern, multiple_formats, progressive_jpeg, webp_lossless, performance.*, features.*, api.*, storage.auto_cleanup, cdn_url, metrics). They have no AVATAR_* variable or option; PHP ignores them too."
 
 [[ability]]
 id = "avatar.hd.create"
 upstream = "HDAvatarResponse::createHD, setHDMode, setQuality, setResponsiveSize"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "laravelavatar/laravelavatar_test.go::TestStoreHDWorkflows",
+  "testdata/conformance/hd.json#hd-response-defaults-and-setters",
+]
 
 [[ability]]
 id = "avatar.hd.export"
 upstream = "HDAvatarResponse::export, exportMultiple, exportResponsive, exportedFiles"
-status = "planned"
+status = "diverged"
 core = false
+reason = "export, exportMultiple and exportResponsive write their files. Under Intervention Image 4, PHP's throw an Error before writing anything, because Image::toPng() no longer exists."
+tests = [
+  "laravelavatar/laravelavatar_test.go::TestStoreHDWorkflows",
+  "testdata/conformance/hd.json#hd-response-export-v4-error",
+  "testdata/conformance/hd.json#hd-response-export-responsive-v4-error",
+]
 
 [[ability]]
 id = "avatar.hd.response"
 upstream = "HDAvatarResponse::toResponse"
-status = "planned"
+status = "diverged"
 core = false
+reason = "toResponse returns the image as a response with the same cache headers. Under Intervention Image 4, PHP's throws an Error for every format it supports; an unsupported format is an error in both."
+tests = [
+  "laravelavatar/laravelavatar_test.go::TestResponses",
+  "testdata/conformance/hd.json#hd-response-to-response-invalid-format",
+]
 
 [[ability]]
 id = "avatar.hd.cached-url"
 upstream = "HDAvatarResponse::getCachedUrl"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "laravelavatar/laravelavatar_test.go::TestStoreCachedKeyReusesItsFile",
+  "testdata/conformance/hd.json#hd-response-cached-url-reuses-file",
+]
 
 [[ability]]
 id = "avatar.hd.placeholder"
 upstream = "HDAvatarResponse::toPlaceholder"
-status = "planned"
+status = "diverged"
 core = false
+reason = "toPlaceholder returns a blurred PNG data URI of the avatar. PHP's throws an Error under Intervention Image 4, because Image::toPng() no longer exists."
+tests = [
+  "laravelavatar/laravelavatar_test.go::TestStoreHDWorkflows",
+  "testdata/conformance/hd.json#hd-response-to-placeholder-v4-error",
+]
 
 [[ability]]
 id = "avatar.hd.batch-export"
 upstream = "HDAvatarResponse::batchExport"
-status = "planned"
+status = "diverged"
 core = false
+reason = "batchExport writes one file per name at the responsive size. PHP's throws an Error under Intervention Image 4, because Image::toPng() no longer exists."
+tests = [
+  "laravelavatar/laravelavatar_test.go::TestStoreHDWorkflows",
+  "testdata/conformance/hd.json#hd-response-batch-export-v4-error",
+]
 
 [[ability]]
 id = "avatar.hd.cleanup-stats"
 upstream = "HDAvatarResponse::cleanup and getStorageStats"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "laravelavatar/laravelavatar_test.go::TestStoreCleanupAgeAndStats",
+  "testdata/conformance/hd.json#hd-response-cleanup-and-stats",
+]
 
 [[ability]]
 id = "avatar.export.image"
 upstream = "ImageExport::exportImage, options, formats, stats"
-status = "planned"
+status = "diverged"
 core = false
+reason = "The exports write their files and return: Encode, Save, ExportFormats, ExportResponsive and BulkExport. Under Intervention Image 4, PHP's exportImage writes the file and then throws a TypeError, because save() returns void. The formats, the default options and the size estimates match PHP."
+tests = [
+  "conformance_hd_test.go::TestConformanceExportHelpers",
+  "conformance_hd_test.go::TestExportFiles",
+  "testdata/conformance/hd.json#export-formats-options-stats",
+  "testdata/conformance/hd.json#export-image-writes-then-type-error",
+]
 
 [[ability]]
 id = "avatar.export.responsive-bulk"
 upstream = "ImageExport::exportResponsiveSizes and bulkExport"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "conformance_hd_test.go::TestExportFiles",
+  "laravelavatar/laravelavatar_test.go::TestStoreDiskDirectoryKeysAndAPI",
+]
 
 [[ability]]
 id = "avatar.export.watermark"
 upstream = "ImageExport::exportWithWatermark"
-status = "planned"
+status = "diverged"
 core = false
+reason = "The watermark stays on the image. PHP's exportWithWatermark draws it and then rebuilds the avatar, which discards it. The text is aligned to its corner, so it stays inside the image, and opacity is the real opacity: 0.7 by default, the picture PHP's default opacity 0.3 draws."
+tests = [
+  "conformance_hd_test.go::TestExportFiles",
+  "conformance_hd_test.go::TestConformanceExportHelpers",
+  "testdata/conformance/hd.json#export-watermark-positions",
+]
 
 [[ability]]
 id = "avatar.export.sprite-sheet"
 upstream = "ImageExport::exportSpriteSheet and HDAvatar::createSpriteSheet"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "conformance_hd_test.go::TestConformanceExportHelpers",
+  "laravelavatar/laravelavatar_test.go::TestStoreHDWorkflows",
+  "testdata/conformance/hd.json#export-sprite-sheet",
+]
 
 [[ability]]
 id = "avatar.storage.store"
 upstream = "StorageOptimization::storeOptimized, batchStoreOptimized, config setters/getters"
-status = "planned"
+status = "diverged"
 core = false
+reason = "storeOptimized and batchStoreOptimized store every avatar, but name files <name>_<hash>.<ext> without PHP's date, so one avatar maps to one file on every day; PHP adds _Y-m-d. The hash covers the same inputs, hashed with SHA-256 instead of md5 over a serialized array."
+tests = [
+  "laravelavatar/laravelavatar_test.go::TestStoreDiskDirectoryKeysAndAPI",
+  "laravelavatar/laravelavatar_test.go::TestStoreHDWorkflows",
+  "testdata/conformance/hd.json#storage-config-and-filename-and-cache-key",
+]
 
 [[ability]]
 id = "avatar.storage.cached-url"
 upstream = "StorageOptimization::getCachedOrGenerate"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "laravelavatar/laravelavatar_test.go::TestStoreCachedOrStoreRegeneratesADeletedFile",
+  "testdata/conformance/hd.json#storage-cached-or-generate-reuse",
+]
 
 [[ability]]
 id = "avatar.storage.cleanup"
 upstream = "StorageOptimization::performCleanup, getStorageStatistics, getStorageMetrics"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "laravelavatar/laravelavatar_test.go::TestStoreCleanupOldQuotaAndDuplicates",
+  "laravelavatar/laravelavatar_test.go::TestStoreUnlimitedQuota",
+  "laravelavatar/laravelavatar_test.go::TestStoreOptimize",
+  "testdata/conformance/hd.json#storage-cleanup-old-large-duplicates",
+  "testdata/conformance/hd.json#storage-unlimited-quota-issue-214",
+]
 
 [[ability]]
 id = "avatar.hd.orchestration"
 upstream = "HDAvatar::createAndExport, batchCreateAndExport, exportAllFormats, getAvatarInfo, optimizeStorage, apiResponse, healthCheck"
-status = "planned"
+status = "diverged"
 core = false
+reason = "createAndExport, batchCreateAndExport, exportAllFormats, getAvatarInfo, optimizeStorage and healthCheck run as in PHP. apiResponse returns its payload; under Intervention Image 4, PHP's throws an Error, because Image::toPng() no longer exists."
+tests = [
+  "laravelavatar/laravelavatar_test.go::TestStoreHDWorkflows",
+  "laravelavatar/laravelavatar_test.go::TestStoreInfoAndHealth",
+  "laravelavatar/laravelavatar_test.go::TestStoreOptimize",
+  "laravelavatar/laravelavatar_test.go::TestStoreDiskDirectoryKeysAndAPI",
+  "testdata/conformance/hd.json#hd-avatar-info-and-health-check",
+]

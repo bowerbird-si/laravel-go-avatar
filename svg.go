@@ -95,11 +95,12 @@ func (a Avatar) SVG() string {
 // ValidateSafeSVG verifies that all SVG attributes and text are safe for inline HTML
 // embedding, HTTP image/svg+xml responses, or published storage. It enforces a strict
 // CSS/SVG paint allowlist (rejecting url(...), quotes, semicolons, angle brackets, and
-// control bytes), a safe font-family allowlist, and rejects XML-forbidden control characters.
+// control bytes), a safe font-family allowlist, and rejects the characters XML forbids,
+// so an SVG that passes is well-formed XML.
 func (a Avatar) ValidateSafeSVG() error {
 	resolved := a.resolved()
-	if hasForbiddenXMLControl(resolved.initials) {
-		return fmt.Errorf("%w: initials contain forbidden XML control characters", ErrUnsafeSVG)
+	if hasForbiddenXMLControl(resolved.initials) || hasXMLIllegalRune(resolved.initials) {
+		return fmt.Errorf("%w: initials contain a character XML forbids", ErrUnsafeSVG)
 	}
 	if !isSafeSVGPaint(resolved.background) {
 		return fmt.Errorf("%w: unsafe background paint %q", ErrUnsafeSVG, resolved.background)
@@ -135,6 +136,11 @@ func hasForbiddenXMLControl(s string) bool {
 		}
 	}
 	return false
+}
+
+// hasXMLIllegalRune reports U+FFFE and U+FFFF, which no XML document may hold.
+func hasXMLIllegalRune(s string) bool {
+	return strings.Contains(s, "\uFFFE") || strings.Contains(s, "\uFFFF")
 }
 
 func isSafeSVGPaint(raw string) bool {

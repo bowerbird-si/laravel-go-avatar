@@ -20,7 +20,7 @@ func parseColor(raw string) (color.NRGBA, error) {
 		return color.NRGBA{0, 0, 0, 0}, nil
 	}
 	if c, ok := colornames.Map[low]; ok {
-		return color.NRGBA{R: c.R, G: c.G, B: c.B, A: c.A}, nil
+		return color.NRGBA(c), nil
 	}
 	if strings.HasPrefix(s, "#") {
 		return parseHexColor(s[1:])

@@ -1,9 +1,13 @@
 package laravelavatar
 
 import (
+	"errors"
+	"path"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/bowerbird-si/laravel-go-avatar"
 )
 
 // storageNamePattern is what [storageName] may produce: one path segment of
@@ -24,6 +28,29 @@ func FuzzStorageName(f *testing.F) {
 		got := storageName(name)
 		if !storageNamePattern.MatchString(got) {
 			t.Fatalf("storageName(%q) = %q", name, got)
+		}
+	})
+}
+
+// FuzzStorageDirectory checks the directory setting the cleanup follows: a
+// directory it accepts is a clean relative path, and a file joined under it
+// stays inside it.
+func FuzzStorageDirectory(f *testing.F) {
+	for _, seed := range []string{"avatars", "hd/avatars", "", ".", "..", "/etc", "a/../b", "a//b", "a\\b", "a/./b", "\x7f"} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, dir string) {
+		if err := validDirectory(dir, "directory"); err != nil {
+			if !errors.Is(err, avatar.ErrInvalidOption) {
+				t.Fatalf("validDirectory(%q): %v", dir, err)
+			}
+			return
+		}
+		if path.Clean(dir) != dir || path.IsAbs(dir) || strings.HasSuffix(dir, "/") {
+			t.Fatalf("validDirectory accepts %q, which is not a clean relative path", dir)
+		}
+		if joined := path.Join(dir, "file.png"); !strings.HasPrefix(joined, dir+"/") {
+			t.Fatalf("%q joins to %q", dir, joined)
 		}
 	})
 }

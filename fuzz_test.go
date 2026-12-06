@@ -2,6 +2,7 @@ package avatar
 
 import (
 	"bytes"
+	"encoding/xml"
 	"errors"
 	"image"
 	"strings"
@@ -131,6 +132,109 @@ func FuzzParseColor(f *testing.F) {
 		}
 		if _, err := a.Image(); err != nil {
 			t.Fatalf("color %q parses but does not render: %v", raw, err)
+		}
+	})
+}
+
+// svgAttributes are the attributes the SVG template writes. An accepted SVG
+// has no other.
+var svgAttributes = map[string]bool{
+	"xmlns": true, "width": true, "height": true, "viewBox": true,
+	"x": true, "y": true, "rx": true, "cx": true, "cy": true, "r": true,
+	"stroke": true, "stroke-width": true, "fill": true,
+	"font-size": true, "font-family": true, "dy": true, "style": true,
+	"alignment-baseline": true, "text-anchor": true, "dominant-baseline": true,
+}
+
+func knownAttributes(attrs []xml.Attr) bool {
+	for _, attr := range attrs {
+		if !svgAttributes[attr.Name.Local] || attr.Name.Space != "" && attr.Name.Local != "xmlns" {
+			return false
+		}
+	}
+	return true
+}
+
+// FuzzSafeSVG checks the safety check itself: an SVG it accepts is well-formed
+// XML with one root, one text element and only the template's attributes, and
+// one it refuses is reported as [ErrUnsafeSVG].
+func FuzzSafeSVG(f *testing.F) {
+	for _, seed := range [][5]string{
+		{"Jane Doe", "#2196F3", "#fff", "foreground", ""},
+		{"a\x00b", "#2196F3", "#fff", "background", ""},
+		{"x", "url(javascript:alert(1))", "#fff", "background", ""},
+		{"x", "#2196F3", "#fff", "background", "Arial, sans-serif"},
+		{"x", "#2196F3", "#fff", "background", "x\" onload=\"alert(1)"},
+		{"\uFFFD\uFFFE", "#2196F3", "#fff", "background", ""},
+		{"\xff", "#2196F3", "#fff", "background", ""},
+	} {
+		f.Add(seed[0], seed[1], seed[2], seed[3], seed[4])
+	}
+	f.Fuzz(func(t *testing.T, name, background, foreground, border, family string) {
+		a, err := New(ConfigDefaults(),
+			Background(background), Foreground(foreground), BorderColor(border), FontFamily(family))
+		if err != nil {
+			if !errors.Is(err, ErrInvalidOption) {
+				t.Fatalf("New: %v", err)
+			}
+			return
+		}
+		if a, err = a.Create(name); err != nil {
+			if !errors.Is(err, ErrLimitExceeded) {
+				t.Fatalf("Create(%q): %v", name, err)
+			}
+			return
+		}
+		svg, err := a.SafeSVG()
+		if err != nil {
+			if !errors.Is(err, ErrUnsafeSVG) {
+				t.Fatalf("SafeSVG: %v", err)
+			}
+			return
+		}
+		var doc struct {
+			XMLName xml.Name
+			Attr    []xml.Attr `xml:",any,attr"`
+			Texts   []struct {
+				XMLName xml.Name
+				Attr    []xml.Attr `xml:",any,attr"`
+			} `xml:"text"`
+			Others []struct{ XMLName xml.Name } `xml:",any"`
+		}
+		if err := xml.Unmarshal([]byte(svg), &doc); err != nil || doc.XMLName.Local != "svg" {
+			t.Fatalf("an accepted SVG is not well-formed XML: %v\n%s", err, svg)
+		}
+		if !knownAttributes(doc.Attr) || len(doc.Texts) != 1 || len(doc.Others) > 1 {
+			t.Fatalf("an accepted SVG has another shape than the template's:\n%s", svg)
+		}
+		for _, text := range doc.Texts {
+			if !knownAttributes(text.Attr) {
+				t.Fatalf("an accepted SVG has an attribute the template never writes:\n%s", svg)
+			}
+		}
+	})
+}
+
+// FuzzIsEmail checks the email address check the initials generator relies on:
+// it never panics, and what it accepts is ASCII with an "@" after a local part.
+func FuzzIsEmail(f *testing.F) {
+	for _, seed := range []string{
+		"jane.doe@example.com", "a@b", "\"a@b\"@c.d", "DANI@example.com", "a..b@example.com", "", "@",
+		"a@-b.com", "a b@example.com", "\xff@b.c", "x@1y.2a", strings.Repeat("a", 400) + "@b.c",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		if !isEmail(s) {
+			return
+		}
+		if strings.IndexByte(s, '@') < 1 {
+			t.Fatalf("isEmail(%q) with no local part", s)
+		}
+		for i := 0; i < len(s); i++ {
+			if s[i] >= utf8.RuneSelf {
+				t.Fatalf("isEmail(%q) accepts a byte above ASCII", s)
+			}
 		}
 	})
 }

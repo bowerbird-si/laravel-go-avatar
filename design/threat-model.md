@@ -21,7 +21,7 @@
 * **Mitigation:**
   * `Avatar.SVG()` escapes `&`, `<`, `>`, `"`, and `'` (`&apos;`) and substitutes invalid UTF-8 sequences using PHP's `ENT_XML1 | ENT_QUOTES | ENT_SUBSTITUTE` rules, preventing attribute or tag breakout.
   * `Avatar.ValidateSafeSVG()` and `Avatar.SafeSVG()` enforce a strict embedding policy: resolved paint values (`background`, `foreground`, `borderColor`) must match a safe CSS/SVG paint allowlist (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, CSS named colors, numeric `rgb()`/`rgba()`/`hsl()`/`hsla()`, `currentColor`, `transparent`, `none` — rejecting `url(...)`, quotes, `;`, `<`, `>`, and control bytes); `font-family` must match a strict font-name allowlist; and initials/attributes may not contain XML-forbidden control characters (`\x00`–`\x08`, `\x0B`, `\x0C`, `\x0E`–`\x1F`, `\x7F`).
-  * `laravelavatar`'s `avatarSVG` template function, HTTP `SVGFormat` responses, and storage SVG writes MUST pass `ValidateSafeSVG()` before emitting `template.HTML` or serving/storing `image/svg+xml`.
+  * `laravelavatar`'s `avatarSVG` template function, the SVG HTTP responses and everything the store writes go through `Avatar.Encode`, which runs the check and refuses an unsafe avatar with `ErrUnsafeSVG`. `Avatar.SVG()` alone returns PHP's exact string, for output that is not embedded in a page.
 
 ### 2. Query-parameter injection in Gravatar URLs
 
@@ -51,14 +51,14 @@
 * **Threat:** Misconfigured or empty storage prefix causes `Cleanup` to enumerate and delete unrelated application objects; corrupt or attacker-controlled cache entries inject `javascript:` URLs into `template.URL`; private `local` disks fail `Disk.URL` or cache request-host-dependent URLs.
 * **Mitigation:**
   * `laravelavatar.Store` requires a canonical, relative, non-root directory prefix (rejecting `""`, `.`, `/`, `..`, backslashes, and control bytes). Every key enumerated for deletion is checked to be a strict descendant of that normalized prefix.
-  * Duplicate cleanup bounds content hashing (`MaxDuplicateHashBytes = 8 MiB`), keeps the oldest object (tie-broken lexicographically by key), and counts only successful `Disk.Delete` calls. Process-local `sync.RWMutex` serializes writes and cleanups within one process (multi-replica deployments should coordinate cleanup via a distributed lock or scheduled singleton).
+  * Duplicate cleanup bounds content hashing (`MaxDuplicateHashBytes = 8 MiB`), keeps the oldest object (tie-broken lexicographically by key), and counts only successful `Disk.Delete` calls. Cleanup takes a lock in the application's cache store (`avatar-storage-cleanup`, held for 10 minutes), so one cleanup runs at a time across the processes that share the store; another that starts meanwhile returns `ErrCleanupInProgress`.
   * `Store.Put` returns the storage object key independently of `Disk.URL`. `Store.CachedOrStore` caches scoped object keys (not request-host URLs), verifies `Disk.Exists`, and resolves URLs per request.
   * `laravelavatar.Base64` and `avatarBase64` treat JSON decode errors on cache entries as misses (separately from backend transport errors) and verify cached values are valid, bounded `data:image/png;base64,...` strings (`<= MaxCachedDataURIBytes`) before returning `template.URL`.
 
 ### 6. HTTP response privacy
 
 * **Threat:** Serving user avatars with `Cache-Control: public, max-age=31536000` by default leaks private user initials/names into shared proxies or CDNs.
-* **Mitigation:** `laravelavatar.Response` and `ResponseFor` default to `Cache-Control: private, no-store`. Public caching (`public, max-age=...`) requires explicit opt-in via `WithPublicResponses(true)` or `PublicCache(maxAge)`. ETags use a strong quoted SHA-256 digest of exact response bytes.
+* **Mitigation:** `laravelavatar.Response`, `ResponseFor` and `NotModified` default to `Cache-Control: private, no-store`. Public caching (`public, max-age=...`) requires explicit opt-in via `WithPublicResponses(true)` or `PublicCache(maxAge)`. ETags use a strong quoted SHA-256 digest of exact response bytes, and a 304 is sent for a GET or HEAD only, when `If-None-Match` names that ETag (weak comparison, or `*`) or `If-Modified-Since` is not older than `Last-Modified`.
 
 ### 7. Third-party asset licensing
 
@@ -67,12 +67,15 @@
 
 ## Fuzz testing
 
-Native Go fuzz targets with committed seed corpora under `testdata/fuzz/`:
-* `FuzzSVG` — arbitrary names, colors, font families, and dimensions through `SVG()` (no panics, valid XML tag framing, no unescaped `<`/`>`/`"`/`'`).
-* `FuzzSafeSVG` — verifies `SafeSVG()` rejects unsafe paints, `url(...)`, control characters, and unsafe font families.
-* `FuzzInitials` — arbitrary UTF-8 and invalid byte sequences across `Length`, `Uppercase`, `ASCII`, and `RTL`.
-* `FuzzIsEmail` — arbitrary strings through the `FILTER_VALIDATE_EMAIL` parser.
-* `FuzzParseColor` — arbitrary color strings through CSS color parsing.
-* `FuzzSanitizeFilename` — verifies output never contains `/`, `\`, `..`, NUL, control bytes, or exceeds 100 bytes.
-* `FuzzParseFontRender` — arbitrary font bytes through `ParseFont` → `opentype.NewFace` → glyph rasterization.
-* `FuzzStorageKey` — verifies prefix validation and descendant ownership checks in `laravelavatar`.
+Native Go fuzz targets. `go test` runs their seeds; the committed corpora are under `testdata/fuzz/` and `laravelavatar/testdata/fuzz/`. Each target ran for at least 20 seconds before the 0.1.0 review.
+
+* `FuzzSVG`: names through `SVG()` for both shapes. The name can add no element and no attribute, whatever its bytes.
+* `FuzzSafeSVG`: names, colors and font families through `SafeSVG()`. An accepted SVG is well-formed XML with the template's attributes only; a refused one is `ErrUnsafeSVG`.
+* `FuzzInitials`: arbitrary bytes, lengths and flags through the default generator and `ToASCII`. A valid UTF-8 name gives valid initials of at most the requested length. It found a panic on a negative length with malformed UTF-8, fixed before release; the input is in the corpus.
+* `FuzzIsEmail`: the address check behind the initials. Accepted input is ASCII with a local part.
+* `FuzzParseColor`: colors through the parser and the renderer.
+* `FuzzParseFont`: arbitrary bytes through the font parser. A font that parses renders.
+* `FuzzSanitizeFilename`: a file name never leaves its directory and is never empty.
+* `FuzzGravatar`: a name and a parameter cannot shape the URL beyond its query.
+* `FuzzRaster`: every size and name through the renderer and the PNG encoder.
+* `FuzzStorageName`, `FuzzStorageDirectory` (`laravelavatar`): the storage file name, and the directory the cleanup follows.

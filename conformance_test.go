@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"image/png"
 	"math"
 	"os"
 	"path/filepath"
@@ -1106,22 +1105,4 @@ func assertGlyphBox(t *testing.T, id string, expected *ordered, got rasterMeta) 
 			}
 		}
 	}
-}
-
-func decodePNG(t *testing.T, data []byte) *image.NRGBA {
-	t.Helper()
-	img, err := png.Decode(bytes.NewReader(data))
-	if err != nil {
-		t.Fatalf("decode PNG: %v", err)
-	}
-	if nrgba, ok := img.(*image.NRGBA); ok {
-		return nrgba
-	}
-	out := image.NewNRGBA(img.Bounds())
-	for y := out.Bounds().Min.Y; y < out.Bounds().Max.Y; y++ {
-		for x := out.Bounds().Min.X; x < out.Bounds().Max.X; x++ {
-			out.Set(x, y, img.At(x, y))
-		}
-	}
-	return out
 }

@@ -164,8 +164,12 @@ func EncodeFingerprint(opts ...EncodeOption) (string, error) {
 	}
 	if set.hasWatermark {
 		w := set.watermark
+		margin := w.margin
+		if !w.marginSet {
+			margin = -1 // 5% of the width, which the avatar supplies
+		}
 		return fmt.Sprintf("q%d;p%d;w%q|%q|%q|%s|%s|%d", set.quality, set.pngLevel,
-			w.text, w.position, w.color, phpFloat(w.opacity), phpFloat(w.fontSize), w.margin), nil
+			w.text, w.position, w.color, phpFloat(w.opacity), phpFloat(w.fontSize), margin), nil
 	}
 	return fmt.Sprintf("q%d;p%d", set.quality, set.pngLevel), nil
 }

@@ -6,9 +6,11 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -759,5 +761,162 @@ func TestStoreOptimize(t *testing.T) {
 	}
 	if report.FilesRemoved != 1 || report.BytesSaved != 3 || report.PercentSaved != 42.86 {
 		t.Errorf("optimize report %+v", report)
+	}
+}
+
+func TestStoreBatchQualityAndDirectories(t *testing.T) {
+	small := avatar.ResponsiveSize{Name: "small", Width: 64, Height: 64, FontSize: 24}
+	app := newApp(t, nil, laravelavatar.WithExportDirectory("exports"), laravelavatar.WithSizes(small))
+	ctx := app.Context()
+	store := laravelavatar.Storage(ctx)
+
+	// PutBatch stores one file per distinct name, in the storage directory.
+	items, err := store.PutBatch(ctx, []string{"Ann Lee", "Bo Ray", "Ann Lee"}, avatar.PNGFormat)
+	if err != nil || len(items) != 2 {
+		t.Fatalf("PutBatch: %v (%d files)", err, len(items))
+	}
+	wants := map[string]string{}
+	for _, name := range []string{"Ann Lee", "Bo Ray"} {
+		wants[name] = "avatars/" + strings.ReplaceAll(name, " ", "_") + "_" + create(ctx, name).ContentHash() + ".png"
+	}
+	for _, item := range items {
+		if item.Stored.Path != wants[item.Name] {
+			t.Errorf("%s stored at %s, want %s", item.Name, item.Stored.Path, wants[item.Name])
+		}
+		if exists, _ := storage.From(ctx).Exists(ctx, item.Stored.Path); !exists {
+			t.Errorf("%s is not on the disk", item.Stored.Path)
+		}
+	}
+	if _, err := store.PutBatch(ctx, make([]string, avatar.MaxBatchSize+1), avatar.PNGFormat); !errors.Is(err, avatar.ErrLimitExceeded) {
+		t.Errorf("a batch over the limit: %v", err)
+	}
+
+	// BatchExport and CachedKey share one stable file per avatar and size, in
+	// the export directory; Put uses the storage directory.
+	exported, err := store.BatchExport(ctx, []string{"Citra"}, avatar.PNGFormat, "small")
+	if err != nil || len(exported) != 1 {
+		t.Fatalf("BatchExport: %v (%d files)", err, len(exported))
+	}
+	key, err := store.CachedKey(ctx, create(ctx, "Citra"), avatar.PNGFormat, "small")
+	if err != nil || key != exported[0].Stored.Path || !strings.HasPrefix(key, "exports/") || !strings.HasSuffix(key, "_small.png") {
+		t.Errorf("BatchExport wrote %s, CachedKey %s: %v", exported[0].Stored.Path, key, err)
+	}
+	stored, err := store.Put(ctx, create(ctx, "Citra"), avatar.PNGFormat)
+	if err != nil || !strings.HasPrefix(stored.Path, "avatars/") {
+		t.Errorf("Put stored at %s, want the storage directory: %v", stored.Path, err)
+	}
+
+	// WithQuality is the JPEG quality of stored files.
+	plain := newApp(t, nil)
+	plainCtx := plain.Context()
+	heavy, err := laravelavatar.Storage(plainCtx).Put(plainCtx, create(plainCtx, "Quality Check"), avatar.JPEGFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lean := newApp(t, nil, laravelavatar.WithQuality(20))
+	leanCtx := lean.Context()
+	light, err := laravelavatar.Storage(leanCtx).Put(leanCtx, create(leanCtx, "Quality Check"), avatar.JPEGFormat)
+	if err != nil || light.Bytes >= heavy.Bytes {
+		t.Errorf("quality 20 gave %d bytes, the default 90 gave %d: %v", light.Bytes, heavy.Bytes, err)
+	}
+	for _, pair := range []struct {
+		app *testApp
+		st  laravelavatar.Stored
+	}{{plain, heavy}, {lean, light}} {
+		data, err := os.ReadFile(filepath.Join(pair.app.root, filepath.FromSlash(pair.st.Path)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mime := http.DetectContentType(data); mime != "image/jpeg" {
+			t.Errorf("%s is %s", pair.st.Path, mime)
+		}
+	}
+
+	// An unknown cache store is an error when the package uses the cache.
+	app = newApp(t, nil, laravelavatar.WithCacheStore("no-such-store"))
+	if _, err := laravelavatar.Storage(app.Context()).Cleanup(app.Context()); err == nil {
+		t.Error("an unknown cache store was not reported")
+	}
+}
+
+func TestPrivateDiskAndResponses(t *testing.T) {
+	// A disk without public URLs stores files but cannot give them a URL.
+	client := laraveltest.New(t, laravel.Options{
+		Packages: []laravel.Package{laravelavatar.New()},
+		Configure: func(cfg *config.Config, _ *config.Env) {
+			cfg.Filesystems.Default = "local"
+			cfg.Filesystems.Disks = map[string]config.Disk{"local": config.LocalDisk{Root: t.TempDir()}}
+		},
+	})
+	ctx := client.Context()
+	store := laravelavatar.Storage(ctx)
+	stored, err := store.Put(ctx, create(ctx, "Jane Doe"), avatar.PNGFormat)
+	if err != nil || stored.URL != "" {
+		t.Errorf("a private disk gave the URL %q: %v", stored.URL, err)
+	}
+	if _, err := store.CachedURL(ctx, create(ctx, "Jane Doe"), avatar.PNGFormat, ""); !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("CachedURL on a private disk: %v", err)
+	}
+
+	// Response builds the avatar for a name; EncodeOptions follow the package's quality.
+	frozen := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	app := newApp(t, nil, laravelavatar.WithClock(func() time.Time { return frozen }))
+	ctx = app.Context()
+	a := create(ctx, "Jane Doe")
+	for _, format := range []avatar.Format{avatar.SVGFormat, avatar.PNGFormat} {
+		res, err := laravelavatar.Response(ctx, "Jane Doe", format, avatar.Dimension(48, 48))
+		if err != nil || res.Status != http.StatusOK || res.Header.Get("Content-Type") != format.ContentType() || len(res.Body) == 0 {
+			t.Errorf("Response in %s: %v %+v", format, err, res)
+		}
+	}
+	plain, err := laravelavatar.ResponseFor(ctx, a, avatar.JPEGFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lean, err := laravelavatar.ResponseFor(ctx, a, avatar.JPEGFormat, laravelavatar.EncodeOptions(avatar.Quality(20)))
+	if err != nil || len(lean.Body) >= len(plain.Body) {
+		t.Errorf("quality 20 gave %d bytes, the default 90 gave %d: %v", len(lean.Body), len(plain.Body), err)
+	}
+
+	// NotModified follows Symfony's isNotModified.
+	request := func(method string, header http.Header) *web.Request {
+		r := httptest.NewRequest(method, "/avatar.png", nil)
+		r.Header = header
+		return &web.Request{Request: r.WithContext(ctx)}
+	}
+	pngRes, err := laravelavatar.ResponseFor(ctx, a, avatar.PNGFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	etag := pngRes.Header.Get("ETag")
+	for _, tc := range []struct {
+		name, method, ifNoneMatch, ifModifiedSince string
+		want                                       int
+	}{
+		{"listed", http.MethodGet, `"other", ` + etag, "", http.StatusNotModified},
+		{"weak", http.MethodGet, `W/` + etag, "", http.StatusNotModified},
+		{"star", http.MethodHead, `*`, "", http.StatusNotModified},
+		{"another", http.MethodGet, `"other"`, "", http.StatusOK},
+		{"post", http.MethodPost, etag, "", http.StatusOK},
+		{"same second", http.MethodGet, "", frozen.Format(http.TimeFormat), http.StatusNotModified},
+		{"later", http.MethodGet, "", frozen.Add(time.Minute).Format(http.TimeFormat), http.StatusNotModified},
+		{"earlier", http.MethodGet, "", frozen.Add(-time.Minute).Format(http.TimeFormat), http.StatusOK},
+		{"invalid date", http.MethodGet, "", "yesterday", http.StatusOK},
+	} {
+		header := http.Header{}
+		if tc.ifNoneMatch != "" {
+			header.Set("If-None-Match", tc.ifNoneMatch)
+		}
+		if tc.ifModifiedSince != "" {
+			header.Set("If-Modified-Since", tc.ifModifiedSince)
+		}
+		res, err := laravelavatar.NotModified(request(tc.method, header), a, avatar.PNGFormat)
+		if err != nil || res.Status != tc.want {
+			t.Errorf("%s: status %d, want %d: %v", tc.name, res.Status, tc.want, err)
+			continue
+		}
+		if tc.want == http.StatusNotModified && (len(res.Body) != 0 || res.Header.Get("Content-Type") != "" || res.Header.Get("ETag") != etag) {
+			t.Errorf("%s: a 304 with body %q and Content-Type %q", tc.name, res.Body, res.Header.Get("Content-Type"))
+		}
 	}
 }

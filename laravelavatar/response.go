@@ -50,10 +50,11 @@ func LastModified(t time.Time) ResponseOption {
 }
 
 // EncodeOptions are the avatar's encode options, such as [avatar.Quality] or
-// [avatar.WithWatermark].
+// [avatar.WithWatermark]. They come after the package's own JPEG quality
+// ([WithQuality]), so a Quality option here replaces it.
 func EncodeOptions(opts ...avatar.EncodeOption) ResponseOption {
 	return func(s *responseSettings) error {
-		s.encode = opts
+		s.encode = append(s.encode, opts...)
 		return nil
 	}
 }
@@ -82,15 +83,32 @@ func ResponseFor(ctx context.Context, a avatar.Avatar, format avatar.Format, opt
 	return response(ctx, a, format, opts)
 }
 
-// NotModified answers a conditional request: when If-None-Match carries the
-// ETag of the response for a, it returns a 304 with that ETag and no body,
-// and otherwise the full response.
+// NotModified answers a conditional request the way a Laravel application
+// does with Symfony's Response::isNotModified. For a GET or HEAD request whose
+// If-None-Match lists the response's ETag (weak comparison, or "*"), it returns
+// a 304 with that ETag and no body. Without If-None-Match, an If-Modified-Since
+// at or after Last-Modified does the same. Otherwise it returns the full
+// response.
 func NotModified(r *web.Request, a avatar.Avatar, format avatar.Format, opts ...ResponseOption) (*web.Response, error) {
 	res, err := response(r.Context(), a, format, opts)
 	if err != nil {
 		return nil, err
 	}
-	if etagMatches(r.Header.Get("If-None-Match"), res.Header.Get("ETag")) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return res, nil
+	}
+	ifNoneMatch := strings.TrimSpace(r.Header.Get("If-None-Match"))
+	notModified := false
+	if ifNoneMatch != "" {
+		notModified = etagMatches(ifNoneMatch, res.Header.Get("ETag"))
+	} else if since := r.Header.Get("If-Modified-Since"); since != "" {
+		if modifiedAt, err := http.ParseTime(since); err == nil {
+			if lastModified, err := http.ParseTime(res.Header.Get("Last-Modified")); err == nil {
+				notModified = !modifiedAt.Before(lastModified)
+			}
+		}
+	}
+	if notModified {
 		res.Body = nil
 		res.Status = http.StatusNotModified
 		res.Header.Del("Content-Type")
@@ -145,10 +163,14 @@ func newResponse(at time.Time, set responseSettings, format avatar.Format, body 
 	return &web.Response{Status: http.StatusOK, Header: header, Body: body}
 }
 
-// etagMatches reports whether an If-None-Match header lists etag.
+// etagMatches reports whether an If-None-Match header lists etag. The
+// comparison is weak, as RFC 9110 defines it: a "W/" prefix is ignored on
+// either side, and "*" matches every ETag.
 func etagMatches(header, etag string) bool {
+	strong := func(tag string) string { return strings.TrimPrefix(tag, "W/") }
 	for _, candidate := range strings.Split(header, ",") {
-		if strings.TrimSpace(candidate) == etag {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "*" || strong(candidate) == strong(etag) {
 			return true
 		}
 	}

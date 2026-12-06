@@ -42,13 +42,13 @@ type WatermarkOption func(*Watermark) error
 
 // NewWatermark builds a watermark that draws text in the avatar's typeface.
 // By default it sits bottom-right, at 8% of the width in size, 5% of the width
-// from the edge, in white at 30% opacity: PHP's defaults. Unlike PHP, the text
-// is aligned to its corner, so it stays on the image.
+// from the edge, in white at 70% opacity, the picture PHP's defaults draw.
+// Unlike PHP, the text is aligned to its corner, so it stays on the image.
 func NewWatermark(text string, opts ...WatermarkOption) (Watermark, error) {
 	if len(text) > MaxNameBytes {
 		return Watermark{}, fmt.Errorf("%w: watermark text has %d bytes, the limit is %d", ErrLimitExceeded, len(text), MaxNameBytes)
 	}
-	w := Watermark{text: text, position: BottomRight, opacity: 0.3, color: "#FFFFFF"}
+	w := Watermark{text: text, position: BottomRight, opacity: 0.7, color: "#FFFFFF"}
 	for _, opt := range opts {
 		if opt == nil {
 			return Watermark{}, fmt.Errorf("%w: nil watermark option", ErrInvalidOption)
@@ -67,7 +67,9 @@ func WatermarkPosition(p Position) WatermarkOption {
 	return func(w *Watermark) error { w.position = p; return nil }
 }
 
-// WatermarkOpacity sets the opacity, above 0 and at most 1.
+// WatermarkOpacity sets the opacity, above 0 and at most 1. PHP's `opacity`
+// option is a transparency, so its default 0.3 draws at 70% opacity, the
+// default here.
 func WatermarkOpacity(opacity float64) WatermarkOption {
 	return func(w *Watermark) error {
 		if opacity <= 0 || opacity > 1 || math.IsNaN(opacity) {

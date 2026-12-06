@@ -295,7 +295,9 @@ func (s *Store) locationKey(a avatar.Avatar, format avatar.Format, fingerprint s
 }
 
 // BatchExport stores every name at the responsive size in the export
-// directory, as <content hash>.<ext>, PHP's HDAvatarResponse::batchExport.
+// directory, under the stable name [Store.CachedKey] uses,
+// <content hash>_<size>.<ext>, so both share one file per avatar and size.
+// It is PHP's HDAvatarResponse::batchExport, without its timestamp.
 func (s *Store) BatchExport(ctx context.Context, names []string, format avatar.Format, size string, opts ...avatar.EncodeOption) ([]BatchItem, error) {
 	disk, err := s.svc.disk(ctx)
 	if err != nil {
@@ -306,7 +308,7 @@ func (s *Store) BatchExport(ctx context.Context, names []string, format avatar.F
 		if err != nil {
 			return Stored{}, err
 		}
-		return s.write(ctx, disk, a, format, path.Join(s.svc.settings.exportDir, a.ContentHash()+"."+format.Extension()), opts)
+		return s.write(ctx, disk, a, format, path.Join(s.svc.settings.exportDir, a.ContentHash()+s.sizeSuffix(size)+"."+format.Extension()), opts)
 	})
 }
 

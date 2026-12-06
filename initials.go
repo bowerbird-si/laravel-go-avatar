@@ -124,7 +124,9 @@ func mbSubstr(s string, length int) string {
 	}
 	tokens := mbTokens(s)
 	if length < 0 {
-		tokens = tokens[:max(len(tokens)+length, 0)]
+		// A negative length drops that many characters from the end; fewer
+		// characters than that leaves nothing.
+		return strings.Join(tokens[:max(len(tokens)+length, 0)], "")
 	}
 	return strings.Join(tokens[:min(length, len(tokens))], "")
 }

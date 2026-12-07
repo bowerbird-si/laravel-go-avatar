@@ -2,8 +2,8 @@
 # `kit upgrade` updates [kit]; the rest is yours. Reference: the kit's README.
 
 [kit]
-version = "0.2.1"
-commit = "144b67e2540022e009bbddbb376ea6de5a908e19"
+version = "0.3.6"
+commit = "046431d9881ecb6df5c1f49927120ac78da2af93"
 
 [package]
 name = "laravel-go-avatar"

@@ -179,14 +179,20 @@ See the [guide](docs/index.md). It covers [styling](docs/styling.md), [output an
 ## Compatibility
 
 <!-- kit:compatibility -->
-| Module | Framework | Go |
-| --- | --- | --- |
-| `github.com/bowerbird-si/laravel-go-avatar` | `go.laravel.com` v0.2.0 | 1.27 |
+| Module | Framework | Lowest supported | Latest tested | Go |
+| --- | --- | --- | --- | --- |
+| `github.com/bowerbird-si/laravel-go-avatar` | `go.laravel.com` v0.2.0 | v0.2.0 | v0.2.0 | 1.27 |
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
 51 tests · 146 PHP fixtures · 12 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
+
+<!-- kit:related -->
+## Related packages
+
+- [`laravel-rust-avatar`](https://github.com/bowerbird-si/laravel-rust-avatar): the Rust version of this package.
+<!-- /kit:related -->
 
 ## Contributing
 

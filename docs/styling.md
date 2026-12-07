@@ -29,6 +29,10 @@ fmt.Println(a.SVG())
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect x="0" y="0" width="64" height="64" stroke="#FFFFFF" stroke-width="0" rx="8" fill="#2196F3" /><text font-size="24" fill="#FFFFFF" x="50%" y="50%" dy=".1em" style="line-height:1" alignment-baseline="middle" text-anchor="middle" dominant-baseline="central">JD</text></svg>
 ```
 
+An option that fixes an attribute, such as `avatar.Background`, keeps it fixed on that avatar and on
+every avatar created from it later. Options given to `avatar.New` are the configuration: colors and
+fonts are still picked from their pools for each name, as in PHP's configuration.
+
 ## Size
 
 | Option | Effect |
@@ -39,7 +43,8 @@ fmt.Println(a.SVG())
 | `avatar.Responsive(true)` | The SVG has no `width` and `height`, so it fills its container. |
 
 The font size does not follow the size. When you change the size, set the font size too; a ratio of
-0.375 keeps PHP's proportions (64 pixels take 24, 512 take 192). The largest size is 2048 pixels.
+0.375 keeps PHP's proportions (64 pixels take 24, 512 take 192). The largest size is 2048 pixels a
+side.
 
 ## Shape and border
 
@@ -55,7 +60,8 @@ defaults the border is one pixel in the background color; a bare avatar has a wh
 ## Colors
 
 `avatar.Background(color)` and `avatar.Foreground(color)` fix the two colors. Without them, the avatar
-picks one from each pool by a hash of the name: the same name always gets the same colors.
+picks one from each pool by a hash of the name: the same name always gets the same colors. The empty
+name is the exception: it draws a random letter first, as in PHP, so its colors vary.
 
 `avatar.Backgrounds(colors...)` and `avatar.Foregrounds(colors...)` replace the pools.
 
@@ -71,7 +77,7 @@ A typeface comes from a TrueType or OpenType file:
 
 ```go
 opensans, err := avatar.ParseFont(data)      // the file's bytes
-rockwell, err := avatar.LoadFont(path)       // a file on disk
+rockwell, err := avatar.LoadFont(path)       // a file on disk; an unreadable one is an error
 custom, err := avatar.LoadFontFS(fsys, name) // a file in an fs.FS, such as an embed.FS
 ```
 
@@ -88,9 +94,13 @@ proprietary and is not redistributed here.
 | `avatar.ASCII(true)` | Transliterate the name first, as Laravel's `Str::ascii` does. |
 | `avatar.RTL(true)` | Reverse the characters, for right-to-left scripts. |
 
-An email address gives the initials of the words of its local part: an address whose local part is
-`jane.doe` gives `JD`. One word gives its first characters (`Andi` gives `An`), several words give each
-word's first character (`John Doe` gives `JD`).
+The default generator takes the initials of an email address from the words of its local part:
+`jane.doe` there gives `jd`. One word gives its first characters (`Andi` gives `An`), several words give
+each word's first character (`John Doe` gives `JD`). The initials keep the name's letter case unless
+`avatar.Uppercase(true)` is set.
+
+`a.Initials()` has the initials as soon as the avatar is created. PHP's `getInitial()` is empty until
+something renders.
 
 To derive initials your own way, implement `avatar.InitialsGenerator` or wrap a function with
 `avatar.InitialsFunc`, and pass it with `avatar.Generator`:
@@ -114,7 +124,7 @@ registers them: `colorful` (selected by default), `grayscale-light`, `grayscale-
 
 | Option | Effect |
 | --- | --- |
-| `avatar.Theme(names...)` | Select the themes every new avatar starts from. The last one wins where they overlap. |
+| `avatar.Theme(names...)` | The themes one is picked from by a hash of the name, as in PHP. |
 | `avatar.AddTheme(name, opts...)` | Register a theme. |
 | `a.ApplyTheme(opts...)` | Apply options to one avatar, as PHP's `applyTheme` does. |
 
@@ -122,11 +132,15 @@ registers them: `colorful` (selected by default), `grayscale-light`, `grayscale-
 base, err := avatar.New(avatar.ConfigDefaults(), avatar.Theme("grayscale-dark"))
 ```
 
+A name that was never registered is an error when the options are applied; PHP ignores it. `"*"`
+selects every registered theme in the options for `avatar.New`, as in PHP's configuration. On an avatar
+(`a.With(avatar.Theme("*"))`) it is an error, because PHP's `setTheme` ignores it there.
+
 `avatar.BuiltinThemes()` registers the four without selecting one. `avatar.HDThemes()` registers the
 three HD themes of the PHP package's HD configuration: `ultra-hd`, `retina` and `material-hd`. Each
 sets a size and a font size as well as colors; apply one with `avatar.Theme`.
 
-Attributes you fix with `Avatar.With` stay fixed when a theme is selected later.
+Attributes fixed with `Avatar.With` stay fixed when a theme is selected later.
 
 ## In a template
 

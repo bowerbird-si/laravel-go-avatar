@@ -11,4 +11,4 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - The `avatar` package: initials from names and email addresses, PHP's themes with colors and fonts picked by the name, SVG that matches PHP byte for byte, PNG, JPEG and WebP from a pure-Go renderer, Gravatar URLs, file exports, watermarks and sprite sheets.
 - `avatar.SafeSVG`, a check that an avatar's SVG is safe to embed: colors and font family from an allowlist, and no character XML forbids.
 - The `laravelavatar` package for Laravel for Go: the `AVATAR_*` settings, cached base64 data URIs, HTTP responses with ETags and conditional requests, storage on a disk with cleanup and statistics, and the `avatarSVG`, `avatarBase64` and `avatarGravatar` template helpers.
-- Conformance tests against the 146 PHP fixtures that the Rust port owns, and fuzz targets for every parser of untrusted input.
+- Conformance tests against the 146 PHP fixtures that the Rust port owns, through the exported API as well as the package's internals, and twelve fuzz targets for every parser of untrusted input, the cache's included.

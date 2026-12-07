@@ -8,7 +8,7 @@ Render an avatar as SVG, PNG, JPEG or WebP, as bytes, a data URI or a file, and 
 | --- | --- |
 | `a.SVG()` | The SVG markup, the same bytes as PHP's `Avatar::toSvg()`. |
 | `a.PNG()`, `a.JPEG(quality)`, `a.WebP()` | The encoded image. JPEG takes a quality from 1 to 100. |
-| `a.Encode(format, opts...)` | Any format, with [encode options](#encode-options). |
+| `a.Encode(format, opts...)` | Any format, with [encode options](#encode-options). The SVG format returns the [checked](#safe-svg) markup. |
 | `a.EncodeTo(w, format, opts...)` | The same, written to an `io.Writer`. |
 | `a.Save(path, opts...)` | A file. The format comes from the extension. |
 | `a.Base64()`, `a.DataURI(format, opts...)` | A `data:` URI. `Base64` is always PNG. |
@@ -21,15 +21,24 @@ JPEG has no transparency, so transparent pixels are composited onto white, as PH
 are always lossless here; PHP writes lossy ones by default. The raster renderer is the package's own,
 so edges are anti-aliased where GD's are hard, and JPEG and WebP bytes differ from PHP's.
 
-A file is written to a temporary name first and renamed into place, so a failed write leaves an
-existing file as it was.
+## Files
+
+`a.Save` and the exports (`ExportResponsive`, `ExportFormats`, `BulkExport`) write on the local file
+system. Each file goes to a temporary name in its directory first, is flushed to the disk and is
+renamed into place, so a failed write leaves an existing file as it was. An invalid encode option fails
+before the directory is touched; an avatar that fails to encode leaves the files before it written.
+`Save` takes the path the application chooses: pass a constant or a path built with
+`avatar.SanitizeFilename`, never a request's value.
+
+The methods of `laravelavatar.Store` write through the application's storage disk instead; see
+[Storage and HTTP responses](storage-and-responses.md).
 
 ### Encode options
 
 | Option | Effect |
 | --- | --- |
 | `avatar.Quality(quality)` | The JPEG quality, 1 to 100. The default is 90, PHP's `Avatar::save` default. |
-| `avatar.PNGCompression(level)` | The zlib compression level of PNG output. |
+| `avatar.PNGCompression(level)` | How hard the PNG encoder compresses: `png.NoCompression`, `png.BestSpeed` or `png.BestCompression`. The default, `png.DefaultCompression`, is zlib's own choice. |
 | `avatar.WithWatermark(watermark)` | Draw a watermark over the raster. Raster formats only. |
 
 Build a watermark with `avatar.NewWatermark`:
@@ -42,7 +51,9 @@ png, err := a.Encode(avatar.PNGFormat, avatar.WithWatermark(w))
 By default it sits bottom-right, at 8% of the width in size and 5% of the width from the edge, in
 white at 70% opacity. `WatermarkPosition` takes `TopLeft`, `TopRight`, `BottomLeft`, `BottomRight` or
 `Center`; `WatermarkOpacity`, `WatermarkFontSize`, `WatermarkColor` and `WatermarkMargin` set the rest.
-The text is aligned to its corner, so it stays inside the image.
+The text is aligned to its corner, so it stays inside the image when it fits. An image too small for
+the watermark, or text that does not fit between the margins, is an error that wraps
+`avatar.ErrLimitExceeded`.
 
 ## Safe SVG
 
@@ -52,23 +63,25 @@ never add markup or an attribute. The colors and the font family come from the a
 calls check them:
 
 ```go
-svg, err := a.SafeSVG() // the markup, or an error when the check fails
+svg, err := a.SafeSVG() // the markup, or an error that wraps avatar.ErrUnsafeSVG
 err = a.ValidateSafeSVG() // the check alone
 ```
 
 The check passes when:
 
-- the background, foreground and border colors are colors the package can parse, or `transparent`,
-  `currentcolor` or `none`: no `url(…)`, no `expression(…)`, no quotes and no braces;
+- the background, foreground and border colors are in this CSS subset: a hex color; `rgb()`,
+  `rgba()`, `hsl()` or `hsla()` with decimal numbers and an optional `%`; a named color such as `red`
+  or `rebeccapurple`; or `transparent`, `currentcolor` or `none`. Nothing with `url(…)`,
+  `expression(…)`, quotes, semicolons, braces or angle brackets is a color;
 - the font family is a list of plain names: letters, digits, spaces, hyphens and underscores, each
-  optionally in single quotes;
-- no value holds a control character that XML forbids.
+  optionally in single quotes. A name can still select a web font the page itself declares;
+- no value holds a control character that XML forbids, nor U+FFFE or U+FFFF.
 
 A failed check returns an error that wraps `avatar.ErrUnsafeSVG` and names the value.
 
-`a.Encode` with the SVG format, the HTTP responses of `laravelavatar` and the `avatarSVG` template
-helper all return the checked SVG. Use `a.SVG()` only for output that is not embedded in a page, or
-when the values come from constants.
+`a.Encode` with the SVG format, `laravelavatar`'s SVG responses and stored SVG files, and the
+`avatarSVG` template helper all return the checked SVG. Use `a.SVG()` only for output that is not
+embedded in a page, or when every value comes from constants.
 
 ## Gravatar
 
@@ -80,6 +93,6 @@ a.Gravatar(map[string]string{"d": "identicon", "r": "pg"})
 ```
 
 The hash is the SHA-256 of the name, lowercased and trimmed, as PHP's `Avatar::toGravatar` builds it.
-`s` is the avatar's width. Parameters are sorted by key and percent-encoded; PHP concatenates them
-raw, so there a value with `&` or `=` can add or replace a parameter. `a.GravatarWithoutSize` leaves
-`s` out.
+The parameters are sorted by key and percent-encoded; PHP concatenates them raw, so there a value with
+`&` or `=` can add or replace a parameter. `a.Gravatar` adds `s`, the avatar's width, unless the
+parameters set their own `s`; `a.GravatarWithoutSize` leaves it out unless they do.

@@ -1,6 +1,6 @@
 # Migrating from PHP
 
-This page lists each laravolt/avatar call and its Go equivalent, for code that moves from PHP.
+This page maps the public laravolt/avatar calls to their Go equivalents, for code that moves from PHP; the protected helpers have no call of their own.
 
 The `avatar` package holds the generator; `laravelavatar` holds what needs the framework: the cache,
 the storage disk, HTTP responses and templates. Options replace PHP's fluent setters: a setter changes
@@ -71,7 +71,7 @@ In PHP a chain changes the avatar itself; in Go the receiver stays as it was.
 | `{{ Avatar::create($name)->toBase64() }}` in an `src` | `{{ avatarBase64 $name (avatarSize 64) }}` |
 | `{{ Avatar::create($name)->toGravatar() }}` | `{{ avatarGravatar $name }}` |
 | `config('laravolt.avatar…')` | The `AVATAR_*` variables, or the options of `laravelavatar.New` |
-| `Avatar::createHD($name)` | `laravelavatar.New(laravelavatar.WithHD(true))`, then `From(ctx).Create(name)` |
+| `(new HDAvatarResponse([$config]))->createHD($name)` | `laravelavatar.New(laravelavatar.WithHD(true))` in the application's packages, then `From(ctx).Create(name)` |
 
 ## HD responses and storage
 
@@ -80,14 +80,12 @@ In Go, `store := laravelavatar.Storage(ctx)`.
 
 | PHP | Go |
 | --- | --- |
-| `createHD($name)` | `From(ctx).Create(name)` with `WithHD(true)` |
-| `setHDMode(false)` | `laravelavatar.WithHD(false)` |
-| `setQuality('jpg', 80)` | `laravelavatar.WithQuality(80)` |
-| `setResponsiveSize($name, $w, $h, $size)` | `laravelavatar.WithSizes(...)` |
-| `export($format, $quality)` | `store.ExportAllFormats(ctx, a)`, or `store.CachedKey(ctx, a, format, size)` for one file |
-| `exportMultiple($formats)` | `store.ExportAllFormats(ctx, a)` |
+| `createHD($name)` | `From(ctx).Create(name)`, with the HD size set when the application boots |
+| `setHDMode(false)`, `setQuality('jpg', 80)`, `setResponsiveSize($name, $w, $h, $size)` | Boot settings, not changes to an avatar that exists: `laravelavatar.WithHD(false)`, `WithQuality(80)`, `WithSizes(...)` |
+| `export($format, $quality)` | `store.ExportAllFormats(ctx, a)`, or `store.CachedKey(ctx, a, format, size)` for one file; neither takes a quality |
+| `exportMultiple($formats)` | `store.ExportAllFormats(ctx, a)`, always PNG, JPEG and WebP |
 | `exportResponsive($format)` | `store.ExportResponsive(ctx, a, format)` |
-| `getExportedFiles()` | No counterpart: every call returns the files it wrote |
+| `getExportedFiles()`, `clearExportedFiles()` | No counterpart: every call returns the files it wrote |
 | `toResponse($format)` | `laravelavatar.Response(ctx, name, format)` or `laravelavatar.NotModified(r, a, format)` |
 | `getCachedUrl($format, $size)` | `store.CachedURL(ctx, a, format, size)`, or `store.CachedKey` for the path |
 | `toPlaceholder($width, $height)` | `a.Placeholder(width, height)` |
@@ -111,11 +109,11 @@ In Go, `store := laravelavatar.Storage(ctx)`.
 | PHP | Go |
 | --- | --- |
 | `exportImage($path, $format, $options)` | `a.Save(path, opts...)`, or `store.Put(ctx, a, format, opts...)` |
-| `exportResponsiveSizes($dir, $base, $sizes, $format)` | `a.ExportResponsive(dir, base, sizes, format)` |
-| `bulkExport($dir, $names, $format)` | `a.BulkExport(dir, names, format)` |
-| `exportWithWatermark($path, $text, $format)` | `a.Encode(format, avatar.WithWatermark(w))` with `avatar.NewWatermark(text)` |
-| `exportSpriteSheet($variations, $path, $format)` | `avatar.SpriteSheet(avatars...)`, or `store.CreateSpriteSheet` |
-| `exportPNG($path, $options)` and the other format exports | `a.Save` with the matching extension |
+| `exportResponsiveSizes($basePath, $sizes, $format)` | `a.ExportResponsive(dir, base, sizes, format)` |
+| `bulkExport($names, $directory, $format)` | `a.BulkExport(dir, names, format)` |
+| `exportWithWatermark($path, $text, $format)` | `a.Save(path, avatar.WithWatermark(w))` with `w` from `avatar.NewWatermark(text)`; the watermark stays on the file |
+| `exportSpriteSheet($variations, $path, $format)` | `avatar.SpriteSheet(avatars...)` for the image, or `store.CreateSpriteSheet` to store it |
+| `exportPNG($path, $options)` and the other format exports (protected in PHP) | `a.Save` with the matching extension |
 | `estimateFileSizes()` | `a.EstimateFileSizes()` |
 | `sanitizeFilename($name)` | `avatar.SanitizeFilename(name)` |
 | `storeOptimized($name, $format)` | `store.Put(ctx, a, format)` |

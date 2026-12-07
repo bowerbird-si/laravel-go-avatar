@@ -56,7 +56,7 @@ Packages: []laravel.Package{
 ```
 
 The package reads its settings from the `AVATAR_*` environment variables
-(see [Configuration](configuration.md)) and registers the avatar and its initials generator as services.
+(see [Configuration](configuration.md)) and registers the avatar as a service.
 
 A handler creates the avatar for a name and lets the package build the response:
 

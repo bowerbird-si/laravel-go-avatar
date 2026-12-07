@@ -47,8 +47,10 @@ PHP's:
 | `xl` | 768 | 288 |
 | `xxl` | 1024 | 384 |
 
-`WithSizes` replaces the list. Each size needs a unique name of 1 to 64 letters, digits, `-` or `_`,
-a size of at most 2048 pixels, and a font size; a font size of zero takes 37.5% of the width:
+`WithSizes` replaces the list, and copies it. Each size needs a unique name of 1 to 64 letters, digits,
+`-` or `_` (the name becomes part of a file name), a size of at most 2048 pixels a side, and a font
+size; a font size of zero takes 37.5% of the width. The application does not boot with a size that
+breaks a rule:
 
 ```go
 laravelavatar.WithSizes(
@@ -61,11 +63,12 @@ laravelavatar.WithSizes(
 
 | Option | Default | What it limits |
 | --- | --- | --- |
-| `WithURLTTL(ttl)` | seven days | How long `Store.CachedOrStore` trusts a cached location before it looks at the disk. |
-| `WithMaxConcurrency(n)` | `GOMAXPROCS` | How many avatars the application rasterizes at once: cache misses, responses and exports alike. |
+| `WithURLTTL(ttl)` | seven days | How long `Store.CachedOrStore` keeps a stored file's location in the cache. A hit still checks that the file exists. |
+| `WithMaxConcurrency(n)` | `GOMAXPROCS` | How many avatars the application rasterizes at once: cache misses, responses, exports and sprite sheets alike. |
 
-Names are at most 16 KiB, initials at most 4 KiB, a batch holds at most 1000 names, and a sprite sheet
-at most 64 avatars. A larger input returns an error that wraps `avatar.ErrLimitExceeded`.
+Names are at most 16 KiB, initials at most 4 KiB, a batch holds at most 1000 names (an export: 1000
+sizes or formats), and a sprite sheet at most 64 avatars. A larger input returns an error that wraps
+`avatar.ErrLimitExceeded`.
 
 ## Styling the base avatar
 

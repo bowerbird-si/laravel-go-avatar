@@ -9,8 +9,9 @@ context of the request, job or command that called it.
 
 `laravelavatar.Base64(ctx, a)` returns the avatar as a PNG data URI and keeps it in the application's
 cache, under `<prefix><a.CacheKey()>`. A second call for the same avatar is a cache hit. A cache entry
-that is not a PNG data URI counts as a miss and is replaced. With the cache disabled, every call
-renders. See [Configuration](configuration.md) for the switch, the prefix and the lifetime.
+that is not a data URI of a whole PNG of a bounded size counts as a miss and is replaced. With the
+cache disabled, every call renders. See [Configuration](configuration.md) for the switch, the prefix
+and the lifetime.
 
 ## HTTP responses
 
@@ -32,15 +33,16 @@ router.Get("/avatar.png", func(r *web.Request) *web.Response {
 | --- | --- |
 | `laravelavatar.Response(ctx, name, format, opts...)` | Creates the avatar for the name, with options, and returns the response. |
 | `laravelavatar.ResponseFor(ctx, a, format, opts...)` | The response for an avatar that exists. |
-| `laravelavatar.NotModified(r, a, format, opts...)` | The same, or a 304 when the request's `If-None-Match` or `If-Modified-Since` says the client has it. |
+| `laravelavatar.NotModified(r, a, format, opts...)` | The same, or a 304 for a GET or HEAD request that carries the response's ETag in `If-None-Match` (weak comparison, or `*`), or without that header, an `If-Modified-Since` that is not older than `Last-Modified`. |
 
 A response carries `Content-Type`, `Cache-Control`, `Last-Modified` and `ETag`. The ETag is the quoted
 SHA-256 of the body. By default `Cache-Control` is `private, no-store`, because an avatar can identify
 a user. `laravelavatar.PublicCache(maxAge)` makes one response public for that long, as the PHP
 package's HD responses are; `laravelavatar.WithPublicResponses(true)` makes every response public for
-a year. Both send `Cache-Control: public` with a `max-age` and an `Expires` header.
-`laravelavatar.LastModified(t)` fixes the date, and `laravelavatar.EncodeOptions(...)` adds
-[encode options](output.md#encode-options).
+a year. Both send `Cache-Control: public` with a `max-age` and an `Expires` header, counted from the
+time the response is sent. `laravelavatar.LastModified(t)` sets the avatar's date, and
+`laravelavatar.EncodeOptions(...)` adds [encode options](output.md#encode-options) after the package's
+JPEG quality. PHP's HD response differs: it sends public caching by default and an md5 ETag.
 
 ## Storing files
 
@@ -48,47 +50,57 @@ a year. Both send `Cache-Control: public` with a `max-age` and an `Expires` head
 with `AVATAR_STORAGE_DISK`. Every method returns what it wrote: a `Stored` holds the file's `Path` on
 the disk, its public `URL` (empty when the disk has none), the avatar's `Hash` and its size in `Bytes`.
 
+A file's name comes from a file id: sixteen hex characters derived from everything the avatar renders
+and from the encode options. Two requests with one file id get one file; any other difference, such as
+the initials length, the responsive flag or another JPEG quality, gives another file.
+
 | Call | Writes |
 | --- | --- |
-| `store.Put(ctx, a, format, opts...)` | `<name>_<hash>.<ext>` in the storage directory. The same avatar always maps to the same file. |
+| `store.Put(ctx, a, format, opts...)` | `<name>_<file id>.<ext>` in the storage directory. |
 | `store.PutBatch(ctx, names, format, opts...)` | One per name. A repeated name is stored once. |
-| `store.CachedKey(ctx, a, format, size)` | `<hash>_<size>.<ext>` in the export directory, when the file is missing. Returns the path. |
+| `store.CachedKey(ctx, a, format, size)` | `<file id>_<size>.<ext>` in the export directory, when the file is missing. Returns the path. |
 | `store.CachedURL(ctx, a, format, size)` | The same, as a public URL. |
-| `store.CachedOrStore(ctx, a, format, opts...)` | The avatar, and the location of its file in the cache for the URL lifetime, so a later call skips the disk. |
-| `store.BatchExport(ctx, names, format, size, opts...)` | One `<hash>_<size>.<ext>` per name. |
-| `store.ExportResponsive(ctx, a, format, opts...)` | One `<hash>_<size>.<ext>` per responsive size. Returns them by size name. |
+| `store.CachedOrStore(ctx, a, format, opts...)` | The avatar in the storage directory, and the location of its file in the cache. |
+| `store.BatchExport(ctx, names, format, size, opts...)` | One `<file id>_<size>.<ext>` per name. |
+| `store.ExportResponsive(ctx, a, format, opts...)` | One `<file id>_<size>.<ext>` per responsive size. Returns them by size name. |
 | `store.ExportAllFormats(ctx, a, opts...)` | The avatar as PNG, JPEG and WebP. Returns them by format. |
 | `store.CreateAndExport(ctx, name, format, opts...)` | The avatar and each responsive size, with metadata about it. |
 | `store.BatchCreateAndExport(ctx, names, format, opts...)` | The same for many names. |
 | `store.CreateSpriteSheet(ctx, name, variations, format)` | The variations side by side in one image. |
 
-A size is one of the [responsive sizes](configuration.md#responsive-sizes); a size that is not one of
-them changes nothing, as in PHP.
+A size is one of the [responsive sizes](configuration.md#responsive-sizes). A size that is not one of
+them changes nothing, as in PHP; a size name that could not be part of a file name is an error.
+`CachedKey` and `CachedURL` check the request before an existing file can answer it: an unsupported
+format, or an avatar whose SVG fails its safety check, is an error.
 
 The name part of a stored file keeps letters, digits, `-` and `_` and replaces every other byte with
 `_`, at most 100 of them, so `Jane Doe` becomes `Jane_Doe`. PHP adds the date to the name; here it is
 left out, so an avatar stored today and tomorrow is one file.
 
-`CachedOrStore` caches the file's location for seven days by default. A cached location whose file is
-gone makes it store the avatar again.
+`CachedOrStore` keeps the location for seven days by default. A hit checks that the file exists and
+reads its size, and resolves the URL for the request. The location can only name the file this very
+request would store; a cached location whose file is gone makes it store the avatar again.
 
 ## Cleanup and statistics
 
 | Call | Effect |
 | --- | --- |
-| `store.CleanupAge(ctx, maxAge)` | Deletes the files older than maxAge. Returns their paths. |
-| `store.Cleanup(ctx)` | Runs the three steps below, once at a time across the processes that share the cache. |
+| `store.CleanupAge(ctx, maxAge)` | Deletes the export directory's files older than maxAge. Returns their paths. |
+| `store.Cleanup(ctx)` | Runs the three steps below on the storage directory, once at a time across the processes that share the cache. |
 | `store.Stats(ctx)` | The number of files, their bytes, the count per format, the cap and the usage in percent. |
 | `store.Optimize(ctx)` | A cleanup, with the statistics from before and after and what it saved. |
 
 `Cleanup` removes, in this order:
 
 1. files older than `AVATAR_MAX_AGE_DAYS`;
-2. the largest files, until the directory holds at most 80% of `AVATAR_MAX_STORAGE_MB`;
-3. duplicates by content, of which the oldest copy stays.
+2. the largest files, but only once the directory holds more than `AVATAR_MAX_STORAGE_MB`, until it
+   holds at most 80% of it;
+3. duplicates by content, of which the oldest copy stays; of two with one modification time, the
+   first in path order.
 
-A cap of zero or less means no cap. While another cleanup is running, `Cleanup` returns
-`laravelavatar.ErrCleanupInProgress`.
+A cap of zero or less means no cap. `Cleanup` and `CleanupAge` take the same lock in the cache store;
+while another cleanup holds it, they return `laravelavatar.ErrCleanupInProgress`. The lock lasts ten
+minutes and is not renewed.
 
 ## Reports
 
@@ -98,7 +110,7 @@ A cap of zero or less means no cap. While another cleanup is running, `Cleanup` 
 | `store.API(ctx, a, format, size)` | A JSON payload with the avatar's URL, a blurred placeholder and a URL per responsive size, as PHP's `apiResponse` does. |
 | `store.Health(ctx)` | `healthy`, `degraded` or `unhealthy`, one check per dependency, warnings and the statistics. |
 
-`a.Placeholder(width, height)` returns the blurred placeholder alone, as a small PNG data URI.
+`a.Placeholder(width, height)` returns the blurred placeholder alone, as a PNG data URI.
 
 In PHP, `toResponse`, `toPlaceholder`, the exports and `apiResponse` throw an `Error` with Intervention
 Image 4. Here they work.

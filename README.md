@@ -79,7 +79,7 @@ In a template:
 ```html
 {{ avatarSVG "Jane Doe" (avatarSize 64) (avatarShape "square") }}
 <img src="{{ avatarBase64 "Jane Doe" (avatarDimension 64 64) }}" alt="Jane Doe">
-<a href="{{ avatarGravatar "jane@example.com" }}">Profile picture</a>
+<a href="{{ avatarGravatar "Jane Doe" }}">Profile picture</a>
 ```
 
 ## PHP parity
@@ -89,57 +89,87 @@ Follows [laravolt/avatar](https://github.com/laravolt/avatar) 8.0.2 (commit `321
 
 | Parity level | Abilities | Covered | Diverged | Planned | PHP fixtures | Last verified |
 | --- | --- | --- | --- | --- | --- | --- |
-| full | 66 | 49 | 17 | 0 | 146 | 2026-12-06 |
+| full | 66 | 41 | 25 | 0 | 146 | 2026-12-07 |
 
 Every ability is listed in [`parity.toml`](parity.toml), with the tests that cover it or the reason it differs.
 <!-- /kit:parity -->
 
 ## Differences from PHP
 
-Every row that differs, with its reason.
+Every ability that differs, with its reason. The parity table counts the covered and the diverged rows.
 
 **Images**
 
 - Rasters come from the package's own Go renderer, not GD or Imagick, so there is no `driver` setting.
-  Edges are anti-aliased where GD's are hard, and glyphs land within a few pixels of PHP's.
+  The format, the size, the colors and the position of the initials match the fixtures; edges are
+  anti-aliased where GD's are hard, and the initials' box lies within 15% of PHP's.
+- The initials `0` are drawn. PHP skips them, because `empty("0")` is true in PHP.
+- A square's border radius rounds the corners of raster output. PHP's raster ignores it.
 - Only Open Sans Bold is bundled. The PHP package also ships Rockwell, a proprietary font, and picks it
   for about half of all names; those names render in Open Sans Bold here.
 - JPEG and WebP files are not byte-identical to PHP's: the encoders differ, and WebP is always lossless
-  here where PHP writes lossy files by default.
-- The initials `0` are drawn. PHP skips them, because `empty("0")` is true in PHP.
-- A square's border radius rounds the corners of raster output. PHP's raster ignores it.
-- Shapes are a closed set: an unknown shape is an error when it is set, and `Circle` is the circle. PHP's
-  SVG draws no shape for either and still returns the markup.
+  here where PHP writes lossy files by default. PHP's PNG interlacing and WebP quality options have no
+  counterpart.
+- Shapes are a closed set: an unknown shape is an error when it is set, and so is `Circle` in another
+  letter case, which PHP's raster accepts. PHP's SVG draws no shape for either and still returns the
+  markup.
 - Gravatar query parameters are percent-encoded. PHP concatenates them raw, so a value with `&` or `=`
   can add or replace a parameter.
-- A Go value has no string form for PHP's `(string)` cast. Call `Base64` or `DataURI(PNGFormat)`.
+- There is no string conversion for PHP's `(string)` cast. Call `Base64` or `DataURI(PNGFormat)`.
+
+**Themes, getters and fonts**
+
+- A theme that was never registered is an error. PHP ignores an unknown theme name, and falls back
+  for an unknown entry of an array. The wildcard `"*"` selects themes in the options for `New`, as in
+  PHP's configuration; on an avatar it is an error, because PHP's `setTheme` ignores it there.
+- `Initials()` returns the initials as soon as the avatar is created. PHP's `getInitial()` is empty
+  until something renders.
+- A font file that cannot be read is an error when it is loaded. PHP ignores the path and fails later,
+  when it renders.
+- There are no by-name attribute getters (`getAttribute('shape')`). Use the typed getters: `Shape`,
+  `Background`, `Width` and the rest.
 
 **Methods that fail on Intervention Image 4**
 
-The PHP package depends on `Image::toPng()`, which Intervention Image 4 removed. These methods work
-here; in PHP they throw an `Error`: `export`, `exportMultiple`, `exportResponsive`, `toResponse`,
-`toPlaceholder`, `batchExport` and `apiResponse`. `exportImage` writes its file and returns, where
-PHP's writes it and then throws a `TypeError`.
+The PHP package calls `Image::toPng()`, which Intervention Image 4 removed. These methods work here; in
+PHP they throw an `Error`: `export`, `exportMultiple`, `exportResponsive`, `toResponse`,
+`getCachedUrl` (when the file is missing), `toPlaceholder`, `batchExport`, `apiResponse`, and
+`exportResponsiveSizes` and `bulkExport` after their first file. `exportImage` writes its file and
+returns, where PHP's writes it and then throws a `TypeError`.
 
-**Storage and exports**
+**Storage, exports and responses**
 
-- Stored files are named `<name>_<hash>.<ext>` without PHP's date, so one avatar maps to one file on
-  every day. The hash covers the same inputs, hashed with SHA-256 instead of md5.
+- Stored files are named `<name>_<file id>.<ext>` without PHP's date, so one avatar maps to one file on
+  every day. The file id derives from everything the avatar renders and from the encode options,
+  hashed with SHA-256 into sixteen characters; PHP hashes fewer inputs with md5 and keeps eight.
 - Exports have no timestamp in their names, so exporting again replaces the same files.
-- The watermark stays on the image, which is what the PHP method intends: PHP draws it and then rebuilds
-  the avatar, which discards it. The text is aligned to its corner so it stays inside the image, and
-  `opacity` is the real opacity (0.7 by default, the picture PHP's default transparency 0.3 draws).
-- The store keeps no list of exported files. Every method returns the files it wrote.
+- The store keeps no list of exported files: `getExportedFiles` and `clearExportedFiles` have no
+  counterpart, and every method returns the files it wrote.
 - `getStorageMetrics` has no counterpart. `Store.Stats` measures the directory on every call.
+- `createAndExport` and `batchCreateAndExport` store a repeated name once and accept an empty batch.
+  PHP counts every entry and divides by zero on an empty batch. `exportAllFormats` returns one
+  `Stored` per format; PHP returns a URL and a cached URL.
+- Responses default to `Cache-Control: private, no-store`, where PHP's HD response sends
+  `public, max-age=31536000`; public caching is an option. The ETag is the SHA-256 of the body, where
+  PHP's is its md5.
+- The watermark stays on the image, which is what the PHP method intends: PHP draws it and then
+  rebuilds the avatar, which discards it. The text is aligned to its corner, and an image too small
+  for it is an error. `opacity` is the real opacity: 0.7 by default, the picture PHP's default
+  `opacity` 0.3 draws.
+- PHP's `exportSpriteSheet` leaks the last variation's style into the avatar it was called on. The Go
+  avatars keep theirs.
 
-**Framework**
+**Framework and settings**
 
-- There are no by-name attribute getters (`getAttribute('shape')`). Use the typed getters: `Shape`,
-  `Background`, `Width` and the rest.
-- `config-hd.php` declares keys that no PHP code reads (`hd.antialiasing`, `hd.dpi`, `performance.*` and
-  others). They have no setting here either.
-- Lumen is a PHP-only framework. The package registers the same two bindings for Laravel for Go: the
-  avatar and its initials generator.
+- The package registers one service, which provides the avatar; its initials generator is the
+  avatar's. There is no configuration file to publish and no package discovery: the settings are the
+  `AVATAR_*` variables and the options of `laravelavatar.New`.
+- `config-hd.php` declares keys that no PHP code reads: `hd.antialiasing`, `hd.dpi`, `export.format`,
+  `export.filename_pattern`, `export.multiple_formats`, `export.progressive_jpeg`,
+  `export.webp_lossless`, `performance.*`, `features.*`, `api.*`, `storage.auto_cleanup`,
+  `storage.cdn_url` and `storage.metrics`. They have no setting here either. The PNG and WebP quality
+  keys are read by PHP but have no setting here, because PNG is lossless and WebP is always lossless.
+- Lumen is a PHP-only framework; there is no Lumen package.
 
 ## Installation and configuration
 
@@ -155,7 +185,7 @@ See the [guide](docs/index.md). It covers [styling](docs/styling.md), [output an
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-32 tests · 146 PHP fixtures · 11 fuzz targets (counted by `kit readme`)
+51 tests · 146 PHP fixtures · 12 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 ## Contributing

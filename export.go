@@ -84,14 +84,19 @@ type exportPlan struct {
 
 // ExportResponsive writes one file per responsive size into dir, named
 // base_<size>.<ext>. A size with height 0 is square and a size with font size 0
-// takes 37.5% of its width, as in PHP's ImageExport::exportResponsiveSizes.
-// Every file is written to a temporary name first and renamed into place, and
-// nothing is written outside dir.
+// takes 37.5% of its width, as in PHP's ImageExport::exportResponsiveSizes. At
+// most MaxBatchSize sizes are accepted. Every file is written to a temporary
+// name first and renamed into place, nothing is written outside dir, and an
+// invalid option fails before the directory is touched. A file that fails to
+// encode leaves the files before it written.
 func (a Avatar) ExportResponsive(dir, base string, sizes []ResponsiveSize, format Format, opts ...EncodeOption) ([]ExportedFile, error) {
 	if !format.valid() {
 		return nil, fmt.Errorf("%w: %d", ErrUnsupportedFormat, format)
 	}
 	base = SanitizeFilename(base)
+	if len(sizes) > MaxBatchSize {
+		return nil, fmt.Errorf("%w: %d sizes, the limit is %d", ErrLimitExceeded, len(sizes), MaxBatchSize)
+	}
 	plan := make([]exportPlan, 0, len(sizes))
 	for _, size := range sizes {
 		if !validSizeName(size.Name) {
@@ -109,9 +114,13 @@ func (a Avatar) ExportResponsive(dir, base string, sizes []ResponsiveSize, forma
 
 // ExportFormats writes one file per format into dir, named base.<ext>. It is
 // PHP's HDAvatarResponse::exportMultiple, without the timestamp in the name, so
-// exporting again replaces the same files.
+// exporting again replaces the same files. As in [Avatar.ExportResponsive], the
+// files are written one at a time.
 func (a Avatar) ExportFormats(dir, base string, formats []Format, opts ...EncodeOption) ([]ExportedFile, error) {
 	base = SanitizeFilename(base)
+	if len(formats) > MaxBatchSize {
+		return nil, fmt.Errorf("%w: %d formats, the limit is %d", ErrLimitExceeded, len(formats), MaxBatchSize)
+	}
 	plan := make([]exportPlan, 0, len(formats))
 	for _, format := range formats {
 		if !format.valid() {
@@ -127,7 +136,8 @@ func (a Avatar) ExportFormats(dir, base string, formats []Format, opts ...Encode
 // <sanitized name>_<content hash>.<ext>, so the same avatar always maps to the
 // same file. It is PHP's ImageExport::bulkExport. At most MaxBatchSize names are
 // accepted, and they are encoded in order; a name that is too long fails before
-// any file is written.
+// any file is written. As in [Avatar.ExportResponsive], the files are written
+// one at a time.
 func (a Avatar) BulkExport(dir string, names []string, format Format, opts ...EncodeOption) ([]ExportedFile, error) {
 	if len(names) > MaxBatchSize {
 		return nil, fmt.Errorf("%w: %d names, the limit is %d", ErrLimitExceeded, len(names), MaxBatchSize)
@@ -151,15 +161,9 @@ func runExports(dir string, plan []exportPlan, opts []EncodeOption) ([]ExportedF
 	if len(plan) == 0 {
 		return nil, nil
 	}
-	// Encode everything before touching the directory, so an invalid option
-	// leaves it as it was.
-	data := make([][]byte, len(plan))
-	var err error
-	for i, p := range plan {
-		data[i], err = p.avatar.Encode(p.format, opts...)
-		if err != nil {
-			return nil, err
-		}
+	// An invalid option fails before the directory is touched.
+	if _, err := applyEncodeOptions(opts); err != nil {
+		return nil, err
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("avatar: %w", err)
@@ -170,18 +174,24 @@ func runExports(dir string, plan []exportPlan, opts []EncodeOption) ([]ExportedF
 	}
 	defer root.Close()
 
+	// One file is encoded and written at a time, so memory holds one image.
 	files := make([]ExportedFile, len(plan))
 	for i, p := range plan {
+		data, err := p.avatar.Encode(p.format, opts...)
+		if err != nil {
+			return files[:i], fmt.Errorf("avatar: %s: %w", p.file.Path, err)
+		}
 		files[i] = p.file
-		if err := writeFileAtomic(root, filepath.Base(p.file.Path), data[i]); err != nil {
-			return nil, fmt.Errorf("avatar: write %s: %w", p.file.Path, err)
+		if err := writeFileAtomic(root, filepath.Base(p.file.Path), data); err != nil {
+			return files[:i], fmt.Errorf("avatar: write %s: %w", p.file.Path, err)
 		}
 	}
 	return files, nil
 }
 
-// writeFileAtomic writes data to a temporary file inside root and renames it
-// over name. A failed write leaves an existing file as it was.
+// writeFileAtomic writes data to a temporary file inside root, flushes it to
+// the disk and renames it over name. A failed write leaves an existing file as
+// it was.
 func writeFileAtomic(root *os.Root, name string, data []byte) error {
 	var nonce [6]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
@@ -192,10 +202,16 @@ func writeFileAtomic(root *os.Root, name string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := writeAll(f, data); err != nil {
+	fail := func(err error) error {
 		f.Close()
 		root.Remove(tmp)
 		return err
+	}
+	if err := writeAll(f, data); err != nil {
+		return fail(err)
+	}
+	if err := f.Sync(); err != nil {
+		return fail(err)
 	}
 	if err := f.Close(); err != nil {
 		root.Remove(tmp)
@@ -212,16 +228,17 @@ func joinPath(dir, name string) string {
 	return filepath.ToSlash(filepath.Join(dir, name))
 }
 
-// ContentHash returns eight hex characters that identify the avatar's content:
-// the inputs PHP's HDAvatarResponse::generateContentHash covers (name,
-// dimensions, font size, colors, shape, border and font), hashed with SHA-256
-// instead of PHP's md5 over a serialized array. Stable file names are built
-// from it.
+// ContentHash returns sixteen hex characters that identify everything the
+// avatar renders: the name and its initials, the dimensions, the responsive
+// flag, the font size and family, the colors, the shape, the border and the
+// font. PHP's HDAvatarResponse::generateContentHash hashes a shorter list with
+// md5 and keeps eight characters; stable file names are built from it here.
 func (a Avatar) ContentHash() string {
 	st := a.resolved()
 	h := sha256.New()
-	fmt.Fprintf(h, "%s|%d|%d|%s|%s|%s|%s|%d|%s|%s",
-		st.name, st.width, st.height, phpFloat(st.fontSize), st.background, st.foreground,
-		st.shape, st.border.Size, st.border.Color, st.font.digest)
-	return hex.EncodeToString(h.Sum(nil))[:8]
+	fmt.Fprintf(h, "%s|%s|%s|%d|%d|%t|%s|%s|%s|%s|%d|%s|%d|%s",
+		st.name, st.initials, st.shape, st.width, st.height, st.responsive, phpFloat(st.fontSize),
+		st.fontFamily, st.background, st.foreground, st.border.Size, st.border.Color, st.border.Radius,
+		st.font.digest)
+	return hex.EncodeToString(h.Sum(nil))[:16]
 }

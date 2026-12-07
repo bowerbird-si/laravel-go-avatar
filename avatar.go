@@ -221,6 +221,16 @@ func (a Avatar) With(opts ...Option) (Avatar, error) {
 	if delta.themeSet || len(delta.themes) > 0 || delta.generatorSet || delta.randomSet {
 		cfg := &config{base: a.cfg.base, themes: a.cfg.themes, theme: a.cfg.theme, generator: a.cfg.generator, random: a.cfg.random}
 		if delta.themeSet {
+			// PHP's setTheme returns early for a string that names no theme, and
+			// at runtime "*" is such a string: the wildcard belongs to the
+			// configuration. The port reports it, like any unknown name.
+			if _, ok := lookupTheme(cfg.themes, "*"); !ok {
+				for _, name := range delta.theme {
+					if name == "*" {
+						return Avatar{}, fmt.Errorf("%w: %q selects themes in the configuration for New; PHP's setTheme ignores it on an avatar", ErrUnknownTheme, name)
+					}
+				}
+			}
 			cfg.theme = delta.theme
 			resolveAgain = true
 		}

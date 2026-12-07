@@ -155,11 +155,16 @@ func (s *settings) validateSizes() error {
 	}
 	names := map[string]bool{}
 	for _, size := range s.sizes {
-		if size.Name == "" || names[size.Name] {
-			return fmt.Errorf("%w: responsive size with an empty or repeated name %q", avatar.ErrInvalidOption, size.Name)
+		if !avatar.ValidSizeName(size.Name) {
+			return fmt.Errorf("%w: responsive size name %q must be 1..64 letters, digits, '-' or '_'", avatar.ErrInvalidOption, size.Name)
+		}
+		if names[size.Name] {
+			return fmt.Errorf("%w: responsive size %q is named twice", avatar.ErrInvalidOption, size.Name)
 		}
 		names[size.Name] = true
-		if _, err := avatar.New(avatar.Dimension(size.Width, size.Height), avatar.FontSize(0.375*float64(size.Width))); err != nil {
+		// The size as it applies: a zero height is the width, and a zero font
+		// size 37.5% of it.
+		if _, err := (avatar.Avatar{}).Resize(size); err != nil {
 			return fmt.Errorf("%w: responsive size %q: %w", avatar.ErrInvalidOption, size.Name, err)
 		}
 	}

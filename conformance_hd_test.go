@@ -167,22 +167,31 @@ func TestConformanceExportHelpers(t *testing.T) {
 	})
 
 	t.Run("hd-response-content-hash-and-filename", func(t *testing.T) {
+		// PHP's generateContentHash keeps eight characters of an md5 over a
+		// short list. Here the hash is sixteen of a SHA-256, and covers
+		// everything the avatar renders.
 		_, expected := fixtureCase(t, "hd", "hd-response-content-hash-and-filename")
 		value := expected.member("value")
+		if !value.member("same_input_same_hash").boolean() || !value.member("different_bg_different_hash").boolean() {
+			t.Fatal("the fixture changed")
+		}
 		a := phpRaster(t, "Test User", Background("#112233"), Foreground("#ffffff"))
 		hash := a.ContentHash()
-		if len(hash) != int(value.member("hash_length").number()) || a.ContentHash() != hash {
+		if len(hash) != 16 || a.ContentHash() != hash {
 			t.Errorf("content hash %q", hash)
 		}
-		other, err := a.With(Background("#FF0000"))
-		if err != nil {
-			t.Fatal(err)
+		for name, change := range map[string]Option{
+			"background": Background("#FF0000"), "initials": Chars(1), "border radius": BorderRadius(4),
+			"responsive flag": Responsive(true), "font family": FontFamily("serif"),
+		} {
+			other, err := a.With(change)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if other.ContentHash() == hash {
+				t.Errorf("the content hash ignores the %s", name)
+			}
 		}
-		if other.ContentHash() == hash {
-			t.Error("the content hash ignores the background")
-		}
-		// PHP's export names carry a timestamp; the Laravel for Go adapter names
-		// files <hash>_<size>.<ext> instead, so a name maps to one file.
 	})
 }
 

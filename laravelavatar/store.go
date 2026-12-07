@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"strconv"
 	"strings"
 	"time"
 
@@ -25,7 +24,7 @@ type Stored struct {
 	Path string
 	// URL is the file's public URL, or "" when the disk has no public URLs.
 	URL string
-	// Hash is the avatar's content hash, eight hex characters.
+	// Hash is the avatar's content hash, sixteen hex characters.
 	Hash string
 	// Bytes is the file's size.
 	Bytes int64
@@ -45,15 +44,45 @@ func Storage(ctx context.Context) *Store {
 	return &Store{svc: serviceOf(ctx)}
 }
 
+// options are the encode options a file is written with: the package's JPEG
+// quality first, then the caller's.
+func (s *Store) options(opts []avatar.EncodeOption) []avatar.EncodeOption {
+	return append([]avatar.EncodeOption{avatar.Quality(s.svc.settings.quality[avatar.JPEGFormat])}, opts...)
+}
+
 // encode renders a with the package's JPEG quality under the caller's options.
 func (s *Store) encode(ctx context.Context, a avatar.Avatar, format avatar.Format, opts []avatar.EncodeOption) ([]byte, error) {
-	all := append([]avatar.EncodeOption{avatar.Quality(s.svc.settings.quality[avatar.JPEGFormat])}, opts...)
+	all := s.options(opts)
 	var data []byte
 	err := s.svc.render(ctx, func() (err error) {
 		data, err = a.Encode(format, all...)
 		return err
 	})
 	return data, err
+}
+
+// fileID identifies what a stored file holds: sixteen hex characters derived
+// from everything the avatar renders (its content hash), the format and the
+// encode options. Two requests with one fileID get one file; any other
+// difference, such as the initials length, the responsive flag or a watermark,
+// gives another.
+func (s *Store) fileID(a avatar.Avatar, format avatar.Format, opts []avatar.EncodeOption) (string, error) {
+	fingerprint, err := avatar.EncodeFingerprint(s.options(opts)...)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(a.ContentHash() + "|" + format.String() + "|" + fingerprint))
+	return hex.EncodeToString(sum[:])[:16], nil
+}
+
+// key joins a file name to one of the package's directories and checks that
+// the result stays inside it.
+func (s *Store) key(dir, name string) (string, error) {
+	p := path.Join(dir, name)
+	if !strings.HasPrefix(p, dir+"/") {
+		return "", fmt.Errorf("%w: %q does not name a file inside %q", avatar.ErrInvalidOption, name, dir)
+	}
+	return p, nil
 }
 
 // write encodes a to p on the disk, creating the directory first.
@@ -75,15 +104,24 @@ func (s *Store) write(ctx context.Context, disk *storage.Disk, a avatar.Avatar, 
 	return Stored{Path: p, URL: url, Hash: a.ContentHash(), Bytes: int64(len(data))}, nil
 }
 
-// resize returns a at a responsive size by name. An empty size, or one that
-// is no responsive size, changes nothing, as in PHP.
+// resize returns a at a responsive size by name. An empty size, or one that is
+// no responsive size, changes nothing, as in PHP. A size name that could not
+// be part of a file name is an error, as is an unsupported format.
 func (s *Store) resize(a avatar.Avatar, size string) (avatar.Avatar, error) {
+	if size != "" && !avatar.ValidSizeName(size) {
+		return avatar.Avatar{}, fmt.Errorf("%w: size %q must be 1..64 letters, digits, '-' or '_'", avatar.ErrInvalidOption, size)
+	}
 	for _, known := range s.svc.settings.sizes {
 		if known.Name == size {
 			return a.Resize(known)
 		}
 	}
 	return a, nil
+}
+
+// supported reports whether format is one the encoders know.
+func supported(format avatar.Format) bool {
+	return format == avatar.PNGFormat || format == avatar.JPEGFormat || format == avatar.WebPFormat || format == avatar.SVGFormat
 }
 
 func (s *Store) sizeSuffix(size string) string {
@@ -93,35 +131,51 @@ func (s *Store) sizeSuffix(size string) string {
 	return "_" + size
 }
 
-// Put stores a as <sanitized name>_<content hash>.<ext> in the storage
-// directory, PHP's StorageOptimization::storeOptimized. The same avatar always
-// maps to the same file. When the directory then exceeds its cap, a cleanup
-// runs.
+// Put stores a as <name>_<file id>.<ext> in the storage directory, PHP's
+// StorageOptimization::storeOptimized. The file id covers everything the file
+// holds, so the same avatar with the same options always maps to the same file,
+// and another styling or another encode option to another. When the directory
+// then exceeds its cap, a cleanup runs.
 func (s *Store) Put(ctx context.Context, a avatar.Avatar, format avatar.Format, opts ...avatar.EncodeOption) (Stored, error) {
+	p, err := s.storedPath(a, format, opts)
+	if err != nil {
+		return Stored{}, err
+	}
 	disk, err := s.svc.disk(ctx)
 	if err != nil {
 		return Stored{}, err
 	}
-	st, err := s.write(ctx, disk, a, format, path.Join(s.svc.settings.directory, s.optimizedName(a, format)), opts)
+	st, err := s.write(ctx, disk, a, format, p, opts)
 	if err != nil {
 		return Stored{}, err
 	}
-	if s.svc.settings.maxBytes > 0 {
-		total, err := s.totalBytes(ctx, disk)
-		if err != nil {
-			return st, err
-		}
-		if total > s.svc.settings.maxBytes {
-			if _, err := s.cleanup(ctx, disk); err != nil {
-				return st, err
-			}
-		}
-	}
-	return st, nil
+	return st, s.keepWithinQuota(ctx, disk)
 }
 
-func (s *Store) optimizedName(a avatar.Avatar, format avatar.Format) string {
-	return storageName(a.Name()) + "_" + a.ContentHash() + "." + format.Extension()
+// storedPath is where a is stored in the storage directory.
+func (s *Store) storedPath(a avatar.Avatar, format avatar.Format, opts []avatar.EncodeOption) (string, error) {
+	id, err := s.fileID(a, format, opts)
+	if err != nil {
+		return "", err
+	}
+	return s.key(s.svc.settings.directory, storageName(a.Name())+"_"+id+"."+format.Extension())
+}
+
+// keepWithinQuota runs a cleanup when the storage directory is over its cap.
+func (s *Store) keepWithinQuota(ctx context.Context, disk *storage.Disk) error {
+	if s.svc.settings.maxBytes <= 0 {
+		return nil
+	}
+	total, err := s.totalBytes(ctx, disk)
+	if err != nil {
+		return err
+	}
+	if total > s.svc.settings.maxBytes {
+		if _, err := s.cleanup(ctx, disk); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // storageName is the name part of PHP's
@@ -155,9 +209,17 @@ func (s *Store) PutBatch(ctx context.Context, names []string, format avatar.Form
 	if err != nil {
 		return nil, err
 	}
-	return s.each(ctx, names, func(ctx context.Context, a avatar.Avatar) (Stored, error) {
-		return s.write(ctx, disk, a, format, path.Join(s.svc.settings.directory, s.optimizedName(a, format)), opts)
+	items, err := s.each(ctx, names, func(ctx context.Context, a avatar.Avatar) (Stored, error) {
+		p, err := s.storedPath(a, format, opts)
+		if err != nil {
+			return Stored{}, err
+		}
+		return s.write(ctx, disk, a, format, p, opts)
 	})
+	if err != nil {
+		return nil, err
+	}
+	return items, s.keepWithinQuota(ctx, disk)
 }
 
 // each creates an avatar for every distinct name, at most [avatar.MaxBatchSize]
@@ -180,7 +242,7 @@ func (s *Store) each(ctx context.Context, names []string, one func(context.Conte
 		}
 		st, err := one(ctx, a)
 		if err != nil {
-			return nil, fmt.Errorf("avatar: %s: %w", name, err)
+			return nil, fmt.Errorf("avatar: name %d of the batch: %w", len(items)+1, err)
 		}
 		items = append(items, BatchItem{Name: name, Stored: st})
 	}
@@ -188,11 +250,24 @@ func (s *Store) each(ctx context.Context, names []string, one func(context.Conte
 }
 
 // CachedKey returns the location of a in the responsive size: a stable
-// <content hash>_<size>.<ext> in the export directory, written when it is
-// missing, so a second call finds the first call's file. PHP's
-// HDAvatarResponse::getCachedUrl (#214).
+// <file id>_<size>.<ext> in the export directory, written when it is missing,
+// so a second call finds the first call's file. PHP's
+// HDAvatarResponse::getCachedUrl (#214). The request is checked before an
+// existing file can answer it: an unsupported format, a size name that could
+// not be part of a file name, or an avatar whose SVG fails its safety check
+// is an error.
 func (s *Store) CachedKey(ctx context.Context, a avatar.Avatar, format avatar.Format, size string) (string, error) {
+	if !supported(format) {
+		return "", fmt.Errorf("%w: %d", avatar.ErrUnsupportedFormat, format)
+	}
 	a, err := s.resize(a, size)
+	if err != nil {
+		return "", err
+	}
+	if err := a.ValidateSafeSVG(); err != nil {
+		return "", err
+	}
+	p, err := s.exportPath(a, format, size, nil)
 	if err != nil {
 		return "", err
 	}
@@ -200,13 +275,21 @@ func (s *Store) CachedKey(ctx context.Context, a avatar.Avatar, format avatar.Fo
 	if err != nil {
 		return "", err
 	}
-	p := path.Join(s.svc.settings.exportDir, a.ContentHash()+s.sizeSuffix(size)+"."+format.Extension())
 	exists, err := disk.Exists(ctx, p)
 	if err != nil || exists {
 		return p, err
 	}
 	_, err = s.write(ctx, disk, a, format, p, nil)
 	return p, err
+}
+
+// exportPath is where a is stored in the export directory for a size name.
+func (s *Store) exportPath(a avatar.Avatar, format avatar.Format, size string, opts []avatar.EncodeOption) (string, error) {
+	id, err := s.fileID(a, format, opts)
+	if err != nil {
+		return "", err
+	}
+	return s.key(s.svc.settings.exportDir, id+s.sizeSuffix(size)+"."+format.Extension())
 }
 
 // CachedURL is [Store.CachedKey] as a public URL. A disk without public URLs,
@@ -225,31 +308,20 @@ func (s *Store) CachedURL(ctx context.Context, a avatar.Avatar, format avatar.Fo
 }
 
 // CachedOrStore stores a in the storage directory and caches its location for
-// the URL lifetime, PHP's StorageOptimization::getCachedOrGenerate. A cached
-// location whose file is gone makes it store the avatar again. The location
-// key covers the avatar, the format, the encode options and the disk and
-// directory, so a changed color or option stores a new file.
+// the URL lifetime, PHP's StorageOptimization::getCachedOrGenerate. The cache
+// key and the file name both come from the file id, so a hit can only name the
+// file this very request would store. A cached location whose file is gone
+// makes it store the avatar again.
 func (s *Store) CachedOrStore(ctx context.Context, a avatar.Avatar, format avatar.Format, opts ...avatar.EncodeOption) (Stored, error) {
-	fingerprint, err := avatar.EncodeFingerprint(opts...)
+	p, err := s.storedPath(a, format, opts)
 	if err != nil {
 		return Stored{}, err
 	}
-	key := "avatar_url_" + s.locationKey(a, format, fingerprint)
+	key := "avatar_url_" + s.locationKey(p)
 	c, err := s.svc.cache(ctx)
 	if err != nil {
 		return Stored{}, err
 	}
-	generate := func() (Stored, error) {
-		st, err := s.Put(ctx, a, format, opts...)
-		if err != nil {
-			return Stored{}, err
-		}
-		if err := c.Put(ctx, key, st.Path, s.svc.settings.urlTTL); err != nil {
-			return Stored{}, err
-		}
-		return st, nil
-	}
-
 	cached, found, err := c.Get[string](ctx, key)
 	if err != nil {
 		// An entry that is not a string is a miss; a failing store is not.
@@ -258,45 +330,52 @@ func (s *Store) CachedOrStore(ctx context.Context, a avatar.Avatar, format avata
 		}
 		found = false
 	}
-	if found && strings.HasPrefix(cached, s.svc.settings.directory+"/") {
-		disk, err := s.svc.disk(ctx)
-		if err != nil {
-			return Stored{}, err
-		}
-		exists, err := disk.Exists(ctx, cached)
-		if err != nil {
-			return Stored{}, err
-		}
-		if exists {
-			size, err := disk.Size(ctx, cached)
-			if err != nil {
-				return Stored{}, err
-			}
-			url, err := publicURL(ctx, disk, cached)
-			if err != nil {
-				return Stored{}, err
-			}
-			return Stored{Path: cached, URL: url, Hash: a.ContentHash(), Bytes: size}, nil
+	if found && cached == p {
+		if st, ok, err := s.stored(ctx, p, a); err != nil || ok {
+			return st, err
 		}
 	}
-	return generate()
+	st, err := s.Put(ctx, a, format, opts...)
+	if err != nil {
+		return Stored{}, err
+	}
+	if err := c.Put(ctx, key, st.Path, s.svc.settings.urlTTL); err != nil {
+		return Stored{}, err
+	}
+	return st, nil
 }
 
-// locationKey identifies a stored file: the avatar, the format, the encode
-// options, and the disk and directory it lives on.
-func (s *Store) locationKey(a avatar.Avatar, format avatar.Format, fingerprint string) string {
-	border := a.Border()
-	h := sha256.New()
-	fmt.Fprintf(h, "%q|%s|%d|%d|%s|%q|%q|%s|%s|%s|%d|%d|%q|%q|%q",
-		a.Name(), format, a.Width(), a.Height(), fingerprint, a.Background(), a.Foreground(),
-		a.Shape(), a.Font().Digest(), strconv.FormatFloat(a.FontSize(), 'g', -1, 64),
-		border.Size, border.Radius, border.Color, s.svc.settings.disk, s.svc.settings.directory)
-	return hex.EncodeToString(h.Sum(nil))
+// stored describes a file that exists on the disk, with ok false when it is gone.
+func (s *Store) stored(ctx context.Context, p string, a avatar.Avatar) (st Stored, ok bool, err error) {
+	disk, err := s.svc.disk(ctx)
+	if err != nil {
+		return Stored{}, false, err
+	}
+	exists, err := disk.Exists(ctx, p)
+	if err != nil || !exists {
+		return Stored{}, false, err
+	}
+	size, err := disk.Size(ctx, p)
+	if err != nil {
+		return Stored{}, false, err
+	}
+	url, err := publicURL(ctx, disk, p)
+	if err != nil {
+		return Stored{}, false, err
+	}
+	return Stored{Path: p, URL: url, Hash: a.ContentHash(), Bytes: size}, true, nil
+}
+
+// locationKey identifies a stored file's location for the cache: its path,
+// which carries the file id, with the disk and the directories.
+func (s *Store) locationKey(p string) string {
+	sum := sha256.Sum256([]byte(s.svc.settings.disk + "|" + s.svc.settings.directory + "|" + s.svc.settings.exportDir + "|" + p))
+	return hex.EncodeToString(sum[:])
 }
 
 // BatchExport stores every name at the responsive size in the export
 // directory, under the stable name [Store.CachedKey] uses,
-// <content hash>_<size>.<ext>, so both share one file per avatar and size.
+// <file id>_<size>.<ext>, so both share one file per avatar and size.
 // It is PHP's HDAvatarResponse::batchExport, without its timestamp.
 func (s *Store) BatchExport(ctx context.Context, names []string, format avatar.Format, size string, opts ...avatar.EncodeOption) ([]BatchItem, error) {
 	disk, err := s.svc.disk(ctx)
@@ -308,12 +387,16 @@ func (s *Store) BatchExport(ctx context.Context, names []string, format avatar.F
 		if err != nil {
 			return Stored{}, err
 		}
-		return s.write(ctx, disk, a, format, path.Join(s.svc.settings.exportDir, a.ContentHash()+s.sizeSuffix(size)+"."+format.Extension()), opts)
+		p, err := s.exportPath(a, format, size, opts)
+		if err != nil {
+			return Stored{}, err
+		}
+		return s.write(ctx, disk, a, format, p, opts)
 	})
 }
 
 // ExportResponsive stores a once per responsive size, as
-// <content hash>_<size>.<ext> in the export directory, PHP's
+// <file id>_<size>.<ext> in the export directory, PHP's
 // HDAvatarResponse::exportResponsive.
 func (s *Store) ExportResponsive(ctx context.Context, a avatar.Avatar, format avatar.Format, opts ...avatar.EncodeOption) (map[string]Stored, error) {
 	disk, err := s.svc.disk(ctx)
@@ -326,7 +409,11 @@ func (s *Store) ExportResponsive(ctx context.Context, a avatar.Avatar, format av
 		if err != nil {
 			return nil, err
 		}
-		st, err := s.write(ctx, disk, resized, format, path.Join(s.svc.settings.exportDir, resized.ContentHash()+"_"+size.Name+"."+format.Extension()), opts)
+		p, err := s.exportPath(resized, format, size.Name, opts)
+		if err != nil {
+			return nil, err
+		}
+		st, err := s.write(ctx, disk, resized, format, p, opts)
 		if err != nil {
 			return nil, err
 		}
@@ -432,12 +519,12 @@ func (s *Store) BatchCreateAndExport(ctx context.Context, names []string, format
 // CreateSpriteSheet stores a horizontal strip of the variations for name, as
 // <sanitized name>_sprite.<ext>, PHP's HDAvatar::createSpriteSheet.
 func (s *Store) CreateSpriteSheet(ctx context.Context, name string, variations []avatar.Avatar, format avatar.Format) (Stored, error) {
-	sheet, err := avatar.SpriteSheetWithWidth(len(variations), variations...)
-	if err != nil {
-		return Stored{}, err
-	}
 	var buf bytes.Buffer
-	err = s.svc.render(ctx, func() error {
+	err := s.svc.render(ctx, func() error {
+		sheet, err := avatar.SpriteSheetWithWidth(len(variations), variations...)
+		if err != nil {
+			return err
+		}
 		return avatar.EncodeImage(&buf, sheet, format, avatar.Quality(s.svc.settings.quality[avatar.JPEGFormat]))
 	})
 	if err != nil {
@@ -447,7 +534,10 @@ func (s *Store) CreateSpriteSheet(ctx context.Context, name string, variations [
 	if err != nil {
 		return Stored{}, err
 	}
-	p := path.Join(s.svc.settings.exportDir, avatar.SanitizeFilename(name)+"_sprite."+format.Extension())
+	p, err := s.key(s.svc.settings.exportDir, avatar.SanitizeFilename(name)+"_sprite."+format.Extension())
+	if err != nil {
+		return Stored{}, err
+	}
 	if err := disk.MakeDirectory(ctx, s.svc.settings.exportDir); err != nil {
 		return Stored{}, err
 	}

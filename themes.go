@@ -79,6 +79,11 @@ func DefaultResponsiveSizes() []ResponsiveSize {
 	}
 }
 
+// ValidSizeName reports whether name can name a responsive size: 1 to 64
+// letters, digits, "-" or "_". Such a name also becomes part of a file name,
+// so settings and calls that take a size name check it.
+func ValidSizeName(name string) bool { return validSizeName(name) }
+
 func validSizeName(name string) bool {
 	if len(name) == 0 || len(name) > 64 {
 		return false

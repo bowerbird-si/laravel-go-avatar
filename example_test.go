@@ -75,16 +75,21 @@ func ExampleAvatar_BulkExport() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	for _, file := range files {
-		fmt.Println(filepath.Base(file.Path))
+	// Every file is <name>_<content hash>.<ext>.
+	for i, name := range []string{"Jane Doe", "John Doe"} {
+		a, err := base.Create(name)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(filepath.Base(files[i].Path) == avatar.SanitizeFilename(name)+"_"+a.ContentHash()+".png")
 	}
 	// Output:
-	// Jane Doe_98648c01.png
-	// John Doe_2e93c503.png
+	// true
+	// true
 }
 
 // Files for a retina display: one per responsive size.
-func ExampleAvatar_ExportFormats() {
+func ExampleAvatar_ExportResponsive() {
 	base, err := avatar.New(avatar.ConfigDefaults())
 	if err != nil {
 		log.Fatal(err)
@@ -113,6 +118,35 @@ func ExampleAvatar_ExportFormats() {
 	// Output:
 	// small jane-doe_small.png
 	// medium jane-doe_medium.png
+}
+
+// The same avatar in three formats.
+func ExampleAvatar_ExportFormats() {
+	base, err := avatar.New(avatar.ConfigDefaults())
+	if err != nil {
+		log.Fatal(err)
+	}
+	a, err := base.Create("Jane Doe")
+	if err != nil {
+		log.Fatal(err)
+	}
+	dir, err := os.MkdirTemp("", "avatars")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+
+	files, err := a.ExportFormats(dir, "jane-doe", []avatar.Format{avatar.PNGFormat, avatar.JPEGFormat, avatar.WebPFormat})
+	if err != nil {
+		log.Fatal(err)
+	}
+	for _, file := range files {
+		fmt.Println(file.Name, filepath.Base(file.Path))
+	}
+	// Output:
+	// png jane-doe.png
+	// jpg jane-doe.jpg
+	// webp jane-doe.webp
 }
 
 // A watermark over the image, as PHP's ImageExport::exportWithWatermark means to do.

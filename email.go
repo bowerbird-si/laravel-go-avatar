@@ -15,20 +15,29 @@ import "strings"
 // one or more labels that end in a dot and may start with "xn--", and a last
 // label that starts with a letter. A literal is a strict IPv4 address, or
 // "IPv6:" followed by PHP's own IPv6 syntax, optionally in front of an IPv4
-// address.
+// address. The matcher gives up past emailStepLimit steps and then reports
+// false, as PCRE does past its backtracking limit.
 func isEmail(s string) bool {
+	_, ok := matchEmail(s)
+	return ok
+}
+
+// matchEmail reports whether s is an address, and how many steps the match took.
+func matchEmail(s string) (steps int, ok bool) {
 	if len(s) == 0 || len(s) > 320 {
-		return false
+		return 0, false
 	}
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 0x80 {
-			return false
+			return 0, false
 		}
 	}
 	if emailTooManyUnits(s) {
-		return false
+		return 0, false
 	}
-	return emailRoot(s, 0, func(j int) bool { return j == len(s) })
+	m := &emailMatcher{s: s}
+	ok = emailRoot(m, 0, func(j int) bool { return j == len(s) && m.steps <= emailStepLimit })
+	return m.steps, ok
 }
 
 // emailTooManyUnits reports whether the two length guards of the pattern fail:
@@ -97,15 +106,33 @@ func emailUnitLengths(s string, i int) []int {
 	return lengths
 }
 
-// A small backtracking matcher. A node matches s from i and calls next with
-// every position it may end at; it reports whether next accepted one of them.
-type emailNode func(s string, i int, next func(int) bool) bool
+// emailMatcher is the state of one match: the input and a budget of steps,
+// so an input crafted to make the pattern backtrack cannot run for long.
+type emailMatcher struct {
+	s     string
+	steps int
+}
+
+// emailStepLimit bounds a match's work. PCRE gives up after a million
+// backtracks and PHP then treats the address as invalid; this does the same,
+// on a lower budget that no real address comes near.
+const emailStepLimit = 100_000
+
+// spent counts one step and reports whether the budget is used up.
+func (m *emailMatcher) spent() bool {
+	m.steps++
+	return m.steps > emailStepLimit
+}
+
+// A node matches m.s from i and calls next with every position it may end at;
+// it reports whether next accepted one of them.
+type emailNode func(m *emailMatcher, i int, next func(int) bool) bool
 
 // either tries the alternatives in order.
 func either(nodes ...emailNode) emailNode {
-	return func(s string, i int, next func(int) bool) bool {
+	return func(m *emailMatcher, i int, next func(int) bool) bool {
 		for _, n := range nodes {
-			if n(s, i, next) {
+			if n(m, i, next) {
 				return true
 			}
 		}
@@ -115,22 +142,25 @@ func either(nodes ...emailNode) emailNode {
 
 // then matches the nodes one after another.
 func then(nodes ...emailNode) emailNode {
-	return func(s string, i int, next func(int) bool) bool {
-		return matchSeq(nodes, s, i, next)
+	return func(m *emailMatcher, i int, next func(int) bool) bool {
+		return matchSeq(nodes, m, i, next)
 	}
 }
 
-func matchSeq(nodes []emailNode, s string, i int, next func(int) bool) bool {
+func matchSeq(nodes []emailNode, m *emailMatcher, i int, next func(int) bool) bool {
+	if m.spent() {
+		return false
+	}
 	if len(nodes) == 0 {
 		return next(i)
 	}
-	return nodes[0](s, i, func(j int) bool { return matchSeq(nodes[1:], s, j, next) })
+	return nodes[0](m, i, func(j int) bool { return matchSeq(nodes[1:], m, j, next) })
 }
 
 // maybe matches a node zero or one time.
 func maybe(n emailNode) emailNode {
-	return func(s string, i int, next func(int) bool) bool {
-		return n(s, i, next) || next(i)
+	return func(m *emailMatcher, i int, next func(int) bool) bool {
+		return n(m, i, next) || next(i)
 	}
 }
 
@@ -139,19 +169,22 @@ const emailNoMax = -1
 // several matches n min to max times (max is emailNoMax for no bound),
 // trying the longer runs first.
 func several(n emailNode, min, max int) emailNode {
-	return func(s string, i int, next func(int) bool) bool {
-		return matchSeveral(n, s, i, 0, min, max, next)
+	return func(m *emailMatcher, i int, next func(int) bool) bool {
+		return matchSeveral(n, m, i, 0, min, max, next)
 	}
 }
 
-func matchSeveral(n emailNode, s string, i, count, min, max int, next func(int) bool) bool {
+func matchSeveral(n emailNode, m *emailMatcher, i, count, min, max int, next func(int) bool) bool {
+	if m.spent() {
+		return false
+	}
 	if max < 0 || count < max {
-		if n(s, i, func(j int) bool {
+		if n(m, i, func(j int) bool {
 			// A repeat that consumes nothing could never stop.
 			if j == i {
 				return false
 			}
-			return matchSeveral(n, s, j, count+1, min, max, next)
+			return matchSeveral(n, m, j, count+1, min, max, next)
 		}) {
 			return true
 		}
@@ -161,8 +194,11 @@ func matchSeveral(n emailNode, s string, i, count, min, max int, next func(int) 
 
 // text matches a literal, ASCII case-insensitively, as the pattern's i flag does.
 func text(lit string) emailNode {
-	return func(s string, i int, next func(int) bool) bool {
-		if len(s)-i < len(lit) || !strings.EqualFold(s[i:i+len(lit)], lit) {
+	return func(m *emailMatcher, i int, next func(int) bool) bool {
+		if m.spent() {
+			return false
+		}
+		if len(m.s)-i < len(lit) || !strings.EqualFold(m.s[i:i+len(lit)], lit) {
 			return false
 		}
 		return next(i + len(lit))
@@ -171,8 +207,11 @@ func text(lit string) emailNode {
 
 // where matches one byte the class accepts.
 func where(class func(byte) bool) emailNode {
-	return func(s string, i int, next func(int) bool) bool {
-		if i < len(s) && class(s[i]) {
+	return func(m *emailMatcher, i int, next func(int) bool) bool {
+		if m.spent() {
+			return false
+		}
+		if i < len(m.s) && class(m.s[i]) {
 			return next(i + 1)
 		}
 		return false
@@ -181,8 +220,8 @@ func where(class func(byte) bool) emailNode {
 
 // notAhead fails when n can match at i.
 func notAhead(n emailNode) emailNode {
-	return func(s string, i int, next func(int) bool) bool {
-		if n(s, i, func(int) bool { return true }) {
+	return func(m *emailMatcher, i int, next func(int) bool) bool {
+		if n(m, i, func(int) bool { return true }) {
 			return false
 		}
 		return next(i)

@@ -116,16 +116,17 @@ func Quality(quality int) EncodeOption {
 	}
 }
 
-// PNGCompression sets the zlib compression level of PNG output, from
-// png.NoCompression (0) to png.BestCompression (9). The default, -1, is zlib's
-// own default, as in PHP.
+// PNGCompression sets how hard the PNG encoder compresses: png.NoCompression,
+// png.BestSpeed or png.BestCompression. The default, png.DefaultCompression,
+// is zlib's own choice, as in PHP.
 func PNGCompression(level png.CompressionLevel) EncodeOption {
 	return func(s *encodeSettings) error {
-		if level < -1 || level > png.BestCompression {
-			return fmt.Errorf("%w: PNG compression level %d must be within -1..%d", ErrInvalidOption, level, png.BestCompression)
+		switch level {
+		case png.DefaultCompression, png.NoCompression, png.BestSpeed, png.BestCompression:
+			s.pngLevel = level
+			return nil
 		}
-		s.pngLevel = level
-		return nil
+		return fmt.Errorf("%w: PNG compression level %d must be one of png's four: DefaultCompression, NoCompression, BestSpeed or BestCompression", ErrInvalidOption, level)
 	}
 }
 
@@ -256,7 +257,8 @@ func encodeRaster(w io.Writer, img image.Image, format Format, set encodeSetting
 }
 
 // EncodeImage writes any image in PNG, JPEG or WebP format with the same
-// encoders the avatar methods use.
+// encoders the avatar methods use. The image may hold at most [MaxDimension]
+// pixels per side and [MaxPixels] in total, like an avatar.
 func EncodeImage(w io.Writer, img image.Image, format Format, opts ...EncodeOption) error {
 	set, err := applyEncodeOptions(opts)
 	if err != nil {
@@ -264,6 +266,11 @@ func EncodeImage(w io.Writer, img image.Image, format Format, opts ...EncodeOpti
 	}
 	if format == SVGFormat {
 		return fmt.Errorf("%w: EncodeImage encodes rasters only", ErrUnsupportedFormat)
+	}
+	b := img.Bounds()
+	if b.Dx() > MaxDimension || b.Dy() > MaxDimension || b.Dx()*b.Dy() > MaxPixels {
+		return fmt.Errorf("%w: a %dx%d image exceeds %d pixels a side and %d in total",
+			ErrLimitExceeded, b.Dx(), b.Dy(), MaxDimension, MaxPixels)
 	}
 	return encodeRaster(w, img, format, set)
 }
@@ -328,7 +335,9 @@ func (a Avatar) DataURI(format Format, opts ...EncodeOption) (string, error) {
 // Save writes the avatar to path, with the format taken from the file
 // extension (png, jpg, jpeg, webp or svg). It is PHP's Avatar::save, where the
 // quality argument corresponds to [Quality]. The file is written to a temporary
-// file first and renamed into place, so a failed write never damages an existing one.
+// file first, flushed to the disk and renamed into place, so a failed write
+// never damages an existing one. path is the application's to choose: pass a
+// constant or a path built with [SanitizeFilename], never a request's value.
 func (a Avatar) Save(path string, opts ...EncodeOption) error {
 	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")
 	format, err := ParseFormat(ext)
@@ -345,6 +354,10 @@ func (a Avatar) Save(path string, opts ...EncodeOption) error {
 	if err := a.EncodeTo(tmp, format, opts...); err != nil {
 		tmp.Close()
 		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return fmt.Errorf("avatar: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("avatar: %w", err)

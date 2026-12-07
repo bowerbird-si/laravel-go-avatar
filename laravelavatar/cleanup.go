@@ -67,7 +67,8 @@ func (s *Store) totalBytes(ctx context.Context, disk *storage.Disk) (int64, erro
 }
 
 // CleanupAge removes the export directory's files older than maxAge, PHP's
-// HDAvatarResponse::cleanup. A maxAge of zero or less removes nothing.
+// HDAvatarResponse::cleanup. A maxAge of zero or less removes nothing. Like
+// [Store.Cleanup], it runs under the cleanup lock.
 func (s *Store) CleanupAge(ctx context.Context, maxAge time.Duration) ([]string, error) {
 	if maxAge <= 0 {
 		return nil, nil
@@ -76,10 +77,44 @@ func (s *Store) CleanupAge(ctx context.Context, maxAge time.Duration) ([]string,
 	if err != nil {
 		return nil, err
 	}
-	return s.removeOlder(ctx, disk, s.svc.settings.exportDir, maxAge)
+	return s.underCleanupLock(ctx, func() ([]string, error) {
+		return s.removeOlder(ctx, disk, s.svc.settings.exportDir, maxAge)
+	})
 }
 
-// removeOlder deletes the files of dir modified before now minus maxAge.
+// underCleanupLock runs work while holding the cleanup lock, so one cleanup
+// runs at a time across the processes that share the cache store. When
+// another holds the lock, work does not run and [ErrCleanupInProgress] is
+// returned.
+func (s *Store) underCleanupLock(ctx context.Context, work func() ([]string, error)) ([]string, error) {
+	c, err := s.svc.cache(ctx)
+	if err != nil {
+		return nil, err
+	}
+	lock := c.Lock(cleanupLockName, 10*time.Minute)
+	acquired, err := lock.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !acquired {
+		return nil, ErrCleanupInProgress
+	}
+	defer func() { _, _ = lock.Release(context.WithoutCancel(ctx)) }()
+	return work()
+}
+
+// deleteFile removes a file that was just listed. One that is gone already
+// counts as not removed.
+func deleteFile(ctx context.Context, disk *storage.Disk, p string) (bool, error) {
+	err := disk.Delete(ctx, p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// removeOlder deletes the files of dir modified before now minus maxAge, and
+// returns those it removed.
 func (s *Store) removeOlder(ctx context.Context, disk *storage.Disk, dir string, maxAge time.Duration) ([]string, error) {
 	if maxAge <= 0 {
 		return nil, nil
@@ -94,10 +129,13 @@ func (s *Store) removeOlder(ctx context.Context, disk *storage.Disk, dir string,
 		if !f.Modified.Before(cutoff) {
 			continue
 		}
-		if err := disk.Delete(ctx, f.Path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		gone, err := deleteFile(ctx, disk, f.Path)
+		if err != nil {
 			return removed, err
 		}
-		removed = append(removed, f.Path)
+		if gone {
+			removed = append(removed, f.Path)
+		}
 	}
 	return removed, nil
 }
@@ -124,28 +162,18 @@ func (s *Store) Cleanup(ctx context.Context) (CleanupReport, error) {
 }
 
 func (s *Store) cleanup(ctx context.Context, disk *storage.Disk) (CleanupReport, error) {
-	c, err := s.svc.cache(ctx)
-	if err != nil {
-		return CleanupReport{}, err
-	}
-	lock := c.Lock(cleanupLockName, 10*time.Minute)
-	acquired, err := lock.Acquire(ctx)
-	if err != nil {
-		return CleanupReport{}, err
-	}
-	if !acquired {
-		return CleanupReport{}, ErrCleanupInProgress
-	}
-	defer func() { _, _ = lock.Release(context.WithoutCancel(ctx)) }()
-
 	report := CleanupReport{}
-	if report.Old, err = s.removeOlder(ctx, disk, s.svc.settings.directory, s.svc.settings.maxAge); err != nil {
-		return report, err
-	}
-	if report.OverQuota, err = s.removeOverQuota(ctx, disk); err != nil {
-		return report, err
-	}
-	report.Duplicates, err = s.removeDuplicates(ctx, disk)
+	_, err := s.underCleanupLock(ctx, func() ([]string, error) {
+		var err error
+		if report.Old, err = s.removeOlder(ctx, disk, s.svc.settings.directory, s.svc.settings.maxAge); err != nil {
+			return nil, err
+		}
+		if report.OverQuota, err = s.removeOverQuota(ctx, disk); err != nil {
+			return nil, err
+		}
+		report.Duplicates, err = s.removeDuplicates(ctx, disk)
+		return nil, err
+	})
 	return report, err
 }
 
@@ -180,18 +208,22 @@ func (s *Store) removeOverQuota(ctx context.Context, disk *storage.Disk) ([]stri
 		if total <= target {
 			break
 		}
-		if err := disk.Delete(ctx, f.Path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		gone, err := deleteFile(ctx, disk, f.Path)
+		if err != nil {
 			return removed, err
 		}
-		total -= f.Size
-		removed = append(removed, f.Path)
+		if gone {
+			total -= f.Size
+			removed = append(removed, f.Path)
+		}
 	}
 	return removed, nil
 }
 
-// removeDuplicates deletes files with the same content as an earlier file,
-// keeping the earlier one unless the later one is strictly older. Files larger
-// than [avatar.MaxDuplicateHashBytes] are not compared.
+// removeDuplicates deletes files with the same content as a file that comes
+// before them in path order, unless the earlier file is newer: of duplicates,
+// the oldest stays, and of two with one modification time, the first in path
+// order. Files larger than [avatar.MaxDuplicateHashBytes] are not compared.
 func (s *Store) removeDuplicates(ctx context.Context, disk *storage.Disk) ([]string, error) {
 	files, err := s.list(ctx, disk, s.svc.settings.directory)
 	if err != nil {
@@ -216,15 +248,25 @@ func (s *Store) removeDuplicates(ctx context.Context, disk *storage.Disk) ([]str
 			kept[hash] = f
 			continue
 		}
-		duplicate := f.Path
-		if !f.Modified.After(earlier.Modified) {
-			duplicate = earlier.Path
+		if f.Modified.Before(earlier.Modified) {
+			// The file listed earlier is newer: it goes, and this one stays.
+			gone, err := deleteFile(ctx, disk, earlier.Path)
+			if err != nil {
+				return removed, err
+			}
+			if gone {
+				removed = append(removed, earlier.Path)
+			}
 			kept[hash] = f
+			continue
 		}
-		if err := disk.Delete(ctx, duplicate); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		gone, err := deleteFile(ctx, disk, f.Path)
+		if err != nil {
 			return removed, err
 		}
-		removed = append(removed, duplicate)
+		if gone {
+			removed = append(removed, f.Path)
+		}
 	}
 	return removed, nil
 }
@@ -410,7 +452,7 @@ func (s *Store) API(ctx context.Context, a avatar.Avatar, format avatar.Format, 
 	if address == "" {
 		address = stored.Path
 	}
-	cacheKey := "avatar_url_" + s.locationKey(sized, format, mustFingerprint())
+	cacheKey := "avatar_url_" + s.locationKey(stored.Path)
 	return APIPayload{
 		Success: true,
 		Data: APIData{
@@ -446,14 +488,6 @@ func (s *Store) address(ctx context.Context, a avatar.Avatar, format avatar.Form
 		return p, nil
 	}
 	return url, nil
-}
-
-func mustFingerprint() string {
-	fingerprint, err := avatar.EncodeFingerprint()
-	if err != nil {
-		panic("avatar: the empty encode options are always valid: " + err.Error())
-	}
-	return fingerprint
 }
 
 // HealthReport is what [Store.Health] returns, PHP's HDAvatar::healthCheck.

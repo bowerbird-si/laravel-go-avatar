@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"image"
+	"io"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -136,28 +138,74 @@ func FuzzParseColor(f *testing.F) {
 	})
 }
 
-// svgAttributes are the attributes the SVG template writes. An accepted SVG
-// has no other.
-var svgAttributes = map[string]bool{
-	"xmlns": true, "width": true, "height": true, "viewBox": true,
-	"x": true, "y": true, "rx": true, "cx": true, "cy": true, "r": true,
-	"stroke": true, "stroke-width": true, "fill": true,
-	"font-size": true, "font-family": true, "dy": true, "style": true,
-	"alignment-baseline": true, "text-anchor": true, "dominant-baseline": true,
+// svgElements are the elements the SVG template writes, each with the
+// attributes it may carry. An accepted SVG holds exactly these.
+var svgElements = map[string]map[string]bool{
+	"svg":    {"xmlns": true, "width": true, "height": true, "viewBox": true},
+	"rect":   {"x": true, "y": true, "width": true, "height": true, "stroke": true, "stroke-width": true, "rx": true, "fill": true},
+	"circle": {"cx": true, "cy": true, "r": true, "stroke": true, "stroke-width": true, "fill": true},
+	"text":   {"font-size": true, "font-family": true, "fill": true, "x": true, "y": true, "dy": true, "style": true, "alignment-baseline": true, "text-anchor": true, "dominant-baseline": true},
 }
 
-func knownAttributes(attrs []xml.Attr) bool {
-	for _, attr := range attrs {
-		if !svgAttributes[attr.Name.Local] || attr.Name.Space != "" && attr.Name.Local != "xmlns" {
-			return false
+// walkSVG reads an SVG's whole token stream and checks that it has the
+// template's shape and nothing else: an svg root, one shape element, one text
+// element that holds the only character data, and on each element only the
+// attributes the template writes.
+func walkSVG(svg string) error {
+	dec := xml.NewDecoder(strings.NewReader(svg))
+	depth, shapes, texts := 0, 0, 0
+	inText := false
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		switch token := tok.(type) {
+		case xml.StartElement:
+			depth++
+			allowed, ok := svgElements[token.Name.Local]
+			if !ok || depth > 2 || token.Name.Space != "" && token.Name.Space != "http://www.w3.org/2000/svg" {
+				return fmt.Errorf("element %s is not one the template writes there", token.Name.Local)
+			}
+			for _, attr := range token.Attr {
+				if declares := attr.Name.Space == "xmlns" && attr.Name.Local == ""; !declares && (!allowed[attr.Name.Local] || attr.Name.Space != "") {
+					return fmt.Errorf("attribute %s on %s is not one the template writes", attr.Name.Local, token.Name.Local)
+				}
+			}
+			switch token.Name.Local {
+			case "rect", "circle":
+				shapes++
+			case "text":
+				texts++
+				inText = true
+			}
+		case xml.EndElement:
+			depth--
+			if token.Name.Local == "text" {
+				inText = false
+			}
+		case xml.CharData:
+			if !inText {
+				return errors.New("character data outside the text element")
+			}
 		}
 	}
-	return true
+	if depth != 0 {
+		return errors.New("an element is not closed")
+	}
+	if shapes != 1 || texts != 1 {
+		return fmt.Errorf("%d shape elements and %d text elements, want one of each", shapes, texts)
+	}
+	return nil
 }
 
 // FuzzSafeSVG checks the safety check itself: an SVG it accepts is well-formed
-// XML with one root, one text element and only the template's attributes, and
-// one it refuses is reported as [ErrUnsafeSVG].
+// XML with the template's exact shape, and one it refuses is reported as
+// [ErrUnsafeSVG]. The styles are fixed on the avatar after its creation, the
+// way an application fixes them, and the test checks they reached it.
 func FuzzSafeSVG(f *testing.F) {
 	for _, seed := range [][5]string{
 		{"Jane Doe", "#2196F3", "#fff", "foreground", ""},
@@ -167,23 +215,32 @@ func FuzzSafeSVG(f *testing.F) {
 		{"x", "#2196F3", "#fff", "background", "x\" onload=\"alert(1)"},
 		{"\uFFFD\uFFFE", "#2196F3", "#fff", "background", ""},
 		{"\xff", "#2196F3", "#fff", "background", ""},
+		{"x", "rebeccapurple", "rgb(1, 2, 3)", "#123456", "'Times New Roman', serif"},
+		{"x", "<rect onload=alert(1)>", "#fff", "expression(alert(1))", ""},
 	} {
 		f.Add(seed[0], seed[1], seed[2], seed[3], seed[4])
 	}
 	f.Fuzz(func(t *testing.T, name, background, foreground, border, family string) {
-		a, err := New(ConfigDefaults(),
-			Background(background), Foreground(foreground), BorderColor(border), FontFamily(family))
+		base, err := New(ConfigDefaults())
 		if err != nil {
-			if !errors.Is(err, ErrInvalidOption) {
-				t.Fatalf("New: %v", err)
-			}
-			return
+			t.Fatal(err)
 		}
-		if a, err = a.Create(name); err != nil {
+		a, err := base.Create(name)
+		if err != nil {
 			if !errors.Is(err, ErrLimitExceeded) {
 				t.Fatalf("Create(%q): %v", name, err)
 			}
 			return
+		}
+		a, err = a.With(Background(background), Foreground(foreground), BorderColor(border), FontFamily(family))
+		if err != nil {
+			if !errors.Is(err, ErrInvalidOption) {
+				t.Fatalf("With: %v", err)
+			}
+			return
+		}
+		if a.Background() != background || a.Foreground() != foreground || a.FontFamily() != family || a.Border().Color != border {
+			t.Fatalf("the styles did not reach the avatar: %q %q %q %q", a.Background(), a.Foreground(), a.FontFamily(), a.Border().Color)
 		}
 		svg, err := a.SafeSVG()
 		if err != nil {
@@ -192,40 +249,29 @@ func FuzzSafeSVG(f *testing.F) {
 			}
 			return
 		}
-		var doc struct {
-			XMLName xml.Name
-			Attr    []xml.Attr `xml:",any,attr"`
-			Texts   []struct {
-				XMLName xml.Name
-				Attr    []xml.Attr `xml:",any,attr"`
-			} `xml:"text"`
-			Others []struct{ XMLName xml.Name } `xml:",any"`
-		}
-		if err := xml.Unmarshal([]byte(svg), &doc); err != nil || doc.XMLName.Local != "svg" {
-			t.Fatalf("an accepted SVG is not well-formed XML: %v\n%s", err, svg)
-		}
-		if !knownAttributes(doc.Attr) || len(doc.Texts) != 1 || len(doc.Others) > 1 {
-			t.Fatalf("an accepted SVG has another shape than the template's:\n%s", svg)
-		}
-		for _, text := range doc.Texts {
-			if !knownAttributes(text.Attr) {
-				t.Fatalf("an accepted SVG has an attribute the template never writes:\n%s", svg)
-			}
+		if err := walkSVG(svg); err != nil {
+			t.Fatalf("an accepted SVG does not have the template's shape: %v\n%s", err, svg)
 		}
 	})
 }
 
 // FuzzIsEmail checks the email address check the initials generator relies on:
-// it never panics, and what it accepts is ASCII with an "@" after a local part.
+// it never panics, its work stays within the budget, and what it accepts is
+// ASCII with an "@" after a local part.
 func FuzzIsEmail(f *testing.F) {
 	for _, seed := range []string{
 		"jane.doe@example.com", "a@b", "\"a@b\"@c.d", "DANI@example.com", "a..b@example.com", "", "@",
 		"a@-b.com", "a b@example.com", "\xff@b.c", "x@1y.2a", strings.Repeat("a", 400) + "@b.c",
+		strings.Repeat("a-", 100) + "a@b.c", "a@[IPv6:" + strings.Repeat("a:", 40) + "::",
 	} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
-		if !isEmail(s) {
+		steps, ok := matchEmail(s)
+		if steps > emailStepLimit {
+			t.Fatalf("isEmail(%q) took %d steps, over the budget of %d", s, steps, emailStepLimit)
+		}
+		if !ok {
 			return
 		}
 		if strings.IndexByte(s, '@') < 1 {
@@ -246,6 +292,7 @@ func FuzzParseFont(f *testing.F) {
 	f.Add([]byte{0, 1, 0, 0})
 	f.Add([]byte("OTTO"))
 	f.Add(openSansBoldTTF[:1024])
+	f.Add(openSansBoldTTF)
 	f.Fuzz(func(t *testing.T, data []byte) {
 		tf, err := ParseFont(data)
 		if err != nil {

@@ -22,6 +22,11 @@ func parseColor(raw string) (color.NRGBA, error) {
 	if c, ok := colornames.Map[low]; ok {
 		return color.NRGBA(c), nil
 	}
+
+	// rebeccapurple is a CSS named color that x/image's table lacks.
+	if low == "rebeccapurple" {
+		return color.NRGBA{R: 0x66, G: 0x33, B: 0x99, A: 255}, nil
+	}
 	if strings.HasPrefix(s, "#") {
 		return parseHexColor(s[1:])
 	}
@@ -124,16 +129,43 @@ func parseRGBColor(inner string, withAlpha bool) (color.NRGBA, error) {
 	return color.NRGBA{R: rgb[0], G: rgb[1], B: rgb[2], A: a}, nil
 }
 
+// cssFloat parses a number as CSS writes it: digits with at most one point,
+// with an optional leading minus. Go's own number syntax (hex floats,
+// underscores, exponents, Inf and NaN) is refused.
+func cssFloat(s string) (float64, bool) {
+	digits := 0
+	dot := false
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '-' && i == 0:
+		case c == '.':
+			if dot {
+				return 0, false
+			}
+			dot = true
+		case c >= '0' && c <= '9':
+			digits++
+		default:
+			return 0, false
+		}
+	}
+	if digits == 0 {
+		return 0, false
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	return f, err == nil
+}
+
 func parseChannel255(s string) (uint8, error) {
 	if strings.HasSuffix(s, "%") {
-		f, err := strconv.ParseFloat(strings.TrimSuffix(s, "%"), 64)
-		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > 100 {
+		f, ok := cssFloat(strings.TrimSuffix(s, "%"))
+		if !ok || f < 0 || f > 100 {
 			return 0, fmt.Errorf("%w: invalid channel %q", ErrInvalidColor, s)
 		}
 		return uint8(math.Round(f * 2.55)), nil
 	}
-	f, err := strconv.ParseFloat(s, 64)
-	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > 255 {
+	f, ok := cssFloat(s)
+	if !ok || f < 0 || f > 255 {
 		return 0, fmt.Errorf("%w: invalid channel %q", ErrInvalidColor, s)
 	}
 	return uint8(math.Round(f)), nil
@@ -141,14 +173,14 @@ func parseChannel255(s string) (uint8, error) {
 
 func parseAlpha(s string) (uint8, error) {
 	if strings.HasSuffix(s, "%") {
-		f, err := strconv.ParseFloat(strings.TrimSuffix(s, "%"), 64)
-		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > 100 {
+		f, ok := cssFloat(strings.TrimSuffix(s, "%"))
+		if !ok || f < 0 || f > 100 {
 			return 0, fmt.Errorf("%w: invalid alpha %q", ErrInvalidColor, s)
 		}
 		return uint8(math.Round(f * 2.55)), nil
 	}
-	f, err := strconv.ParseFloat(s, 64)
-	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > 1 {
+	f, ok := cssFloat(s)
+	if !ok || f < 0 || f > 1 {
 		return 0, fmt.Errorf("%w: invalid alpha %q", ErrInvalidColor, s)
 	}
 	return uint8(math.Round(f * 255)), nil
@@ -161,8 +193,8 @@ func parseHSLColor(inner string, withAlpha bool) (color.NRGBA, error) {
 	}
 	hStr := strings.TrimSpace(parts[0])
 	hStr = strings.TrimSuffix(hStr, "deg")
-	h, err := strconv.ParseFloat(hStr, 64)
-	if err != nil || math.IsNaN(h) || math.IsInf(h, 0) {
+	h, ok := cssFloat(hStr)
+	if !ok {
 		return color.NRGBA{}, fmt.Errorf("%w: invalid hue %q", ErrInvalidColor, parts[0])
 	}
 	sVal, err := parsePercentUnit(strings.TrimSpace(parts[1]))
@@ -189,8 +221,8 @@ func parsePercentUnit(s string) (float64, error) {
 	if !strings.HasSuffix(s, "%") {
 		return 0, fmt.Errorf("%w: expected percentage, got %q", ErrInvalidColor, s)
 	}
-	f, err := strconv.ParseFloat(strings.TrimSuffix(s, "%"), 64)
-	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > 100 {
+	f, ok := cssFloat(strings.TrimSuffix(s, "%"))
+	if !ok || f < 0 || f > 100 {
 		return 0, fmt.Errorf("%w: invalid percentage %q", ErrInvalidColor, s)
 	}
 	return f / 100.0, nil

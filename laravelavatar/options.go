@@ -2,6 +2,7 @@ package laravelavatar
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -57,7 +58,7 @@ func WithQuality(quality int) Option {
 // [Store.BatchExport] and [Store.ExportResponsive] name.
 func WithSizes(sizes ...avatar.ResponsiveSize) Option {
 	return func(s *settings) error {
-		s.sizes = sizes
+		s.sizes = slices.Clone(sizes)
 		return nil
 	}
 }

@@ -429,9 +429,10 @@ func AddTheme(name string, opts ...Option) Option {
 }
 
 // Theme selects the themes one is picked from by the name's hash, PHP's
-// `config.theme` and `Avatar::setTheme`. Pass one name, several names, or "*" for
-// every registered theme. A name that is not registered is an error when the
-// options are applied, unlike PHP's silent no-op.
+// `config.theme` and `Avatar::setTheme`. Pass one name or several. In the
+// options for [New], "*" selects every registered theme; on an avatar it is an
+// error, because PHP's setTheme ignores it there. A name that is not
+// registered is an error when the options are applied, unlike PHP's no-op.
 func Theme(names ...string) Option {
 	return func(s *settings) error {
 		if len(names) == 0 {

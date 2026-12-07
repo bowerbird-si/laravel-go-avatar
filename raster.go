@@ -50,7 +50,9 @@ func (a Avatar) Image() (*image.NRGBA, error) {
 	if err != nil {
 		return nil, err
 	}
-	drawInitials(img, face, st.width, st.height, st.initials, fg)
+	if err := drawInitials(img, face, st.width, st.height, st.initials, fg); err != nil {
+		return nil, err
+	}
 	return img, nil
 }
 
@@ -99,16 +101,21 @@ type glyphMetrics struct {
 	ymin, ymax int
 	height     int
 	ok         bool
+	over       bool // a glyph exceeded the raster budget
 }
 
 // measureLine mirrors GD's imageftbbox: per-glyph metrics rounded to whole pixels.
 func measureLine(face font.Face, text string) glyphMetrics {
 	var m glyphMetrics
+	em := face.Metrics().Height
 	pen := 0
 	for _, r := range text {
 		bounds, advance, ok := face.GlyphBounds(r)
 		if !ok {
 			continue
+		}
+		if glyphOverBudget(bounds, em) {
+			return glyphMetrics{over: true}
 		}
 		bearing := phpRound(float64(bounds.Min.X) / 64)
 		width := phpRound(float64(bounds.Max.X-bounds.Min.X) / 64)
@@ -128,6 +135,15 @@ func measureLine(face font.Face, text string) glyphMetrics {
 	return m
 }
 
+// glyphOverBudget reports whether a glyph's ink reaches further from its
+// origin than the raster budget allows: twice the face's height (its em) to
+// each side. The font engine sizes a glyph's mask from these bounds before it
+// draws, so a font that declares huge glyphs is refused here, not allocated.
+func glyphOverBudget(b fixed.Rectangle26_6, em fixed.Int26_6) bool {
+	limit := 2 * em
+	return b.Min.X < -limit || b.Max.X > limit || b.Min.Y < -limit || b.Max.Y > limit
+}
+
 func capHeight(face font.Face) int {
 	if m := measureLine(face, "T"); m.ok {
 		return m.height
@@ -138,13 +154,18 @@ func capHeight(face font.Face) int {
 
 // drawInitials places the text like Intervention Image's GD driver with
 // Alignment::CENTER in both directions: the capital-letter box is centered on
-// (width/2, height/2) and each line is centered by its ink extents.
-func drawInitials(img *image.NRGBA, face font.Face, width, height int, text string, fg color.NRGBA) {
+// (width/2, height/2) and each line is centered by its ink extents. A glyph
+// over the raster budget is an error: nothing of the initials is drawn then.
+func drawInitials(img *image.NRGBA, face font.Face, width, height int, text string, fg color.NRGBA) error {
 	lines := splitLines(text)
 	capH := capHeight(face)
 	blockWidth := 0
 	for _, line := range lines {
-		if m := measureLine(face, line); m.ok && m.xmax-m.xmin > blockWidth {
+		m := measureLine(face, line)
+		if m.over {
+			return fmt.Errorf("%w: a glyph of the initials is larger than the raster budget, twice the font's em", ErrLimitExceeded)
+		}
+		if m.ok && m.xmax-m.xmin > blockWidth {
 			blockWidth = m.xmax - m.xmin
 		}
 	}
@@ -166,6 +187,7 @@ func drawInitials(img *image.NRGBA, face font.Face, width, height int, text stri
 		d.Dot = fixed.P(x0+xAdjust, y+i*leading)
 		d.DrawString(line)
 	}
+	return nil
 }
 
 func splitLines(text string) []string {

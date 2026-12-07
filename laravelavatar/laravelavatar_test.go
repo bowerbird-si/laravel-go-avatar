@@ -446,7 +446,8 @@ func TestStoreHDWorkflows(t *testing.T) {
 		t.Fatalf("ExportAllFormats stored %d files, want 3", len(formats))
 	}
 	for format, st := range formats {
-		if !strings.HasSuffix(st.Path, "John_Doe_"+a.ContentHash()+"."+format.Extension()) {
+		// <name>_<file id>.<ext>: the file id is sixteen hex characters.
+		if !regexp.MustCompile(`^avatars/John_Doe_[0-9a-f]{16}\.` + format.Extension() + `$`).MatchString(st.Path) {
 			t.Errorf("%s stored at %s", format, st.Path)
 		}
 	}
@@ -459,7 +460,7 @@ func TestStoreHDWorkflows(t *testing.T) {
 	if !strings.HasSuffix(small.Path, "_small.png") || storedDims(t, ctx, small) != "128x128" {
 		t.Errorf("responsive export %s is %s", small.Path, storedDims(t, ctx, small))
 	}
-	if !strings.HasSuffix(small.URL, "/storage/avatars/"+small.Hash+"_small.png") {
+	if !regexp.MustCompile(`/storage/avatars/[0-9a-f]{16}_small\.png$`).MatchString(small.URL) {
 		t.Errorf("public URL = %q", small.URL)
 	}
 
@@ -477,7 +478,7 @@ func TestStoreHDWorkflows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Metadata.Width != 512 || result.Metadata.FontSize != 192 || len(result.Responsive) != 1 || len(result.Metadata.Hash) != 8 {
+	if result.Metadata.Width != 512 || result.Metadata.FontSize != 192 || len(result.Responsive) != 1 || len(result.Metadata.Hash) != 16 {
 		t.Errorf("CreateAndExport metadata %+v", result.Metadata)
 	}
 	batchResult, err := store.BatchCreateAndExport(ctx, []string{"Ann", "Ann", "Bo"}, avatar.PNGFormat)
@@ -524,8 +525,8 @@ func TestStoreCachedKeyReusesItsFile(t *testing.T) {
 	if first != second || string(content) != "fake-png" {
 		t.Errorf("second call wrote again: %q -> %q", first, second)
 	}
-	if !regexp.MustCompile(`^avatars/[0-9a-f]{8}_small\.png$`).MatchString(first) {
-		t.Errorf("cached key %q has no stable <hash>_<size> name", first)
+	if !regexp.MustCompile(`^avatars/[0-9a-f]{16}_small\.png$`).MatchString(first) {
+		t.Errorf("cached key %q has no stable <file id>_<size> name", first)
 	}
 	url, err := store.CachedURL(ctx, a, avatar.PNGFormat, "small")
 	if err != nil || !strings.HasSuffix(url, "_small.png") {
@@ -674,14 +675,14 @@ func TestStoreDiskDirectoryKeysAndAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !regexp.MustCompile(`^my-avatars/John_Doe_[0-9a-f]{8}\.png$`).MatchString(st.Path) {
+	if !regexp.MustCompile(`^my-avatars/John_Doe_[0-9a-f]{16}\.png$`).MatchString(st.Path) {
 		t.Errorf("stored at %q", st.Path)
 	}
 	if exists, _ := storage.From(ctx).Disk("custom").Exists(ctx, st.Path); !exists {
 		t.Error("the file is not on the custom disk")
 	}
-	if len(a.ContentHash()) != 8 || a.ContentHash() != sized(t, a).ContentHash() {
-		t.Error("the content hash is not eight stable characters")
+	if len(a.ContentHash()) != 16 || a.ContentHash() != sized(t, a).ContentHash() {
+		t.Error("the content hash is not sixteen stable characters")
 	}
 	if sized(t, a, avatar.Background("#445566")).ContentHash() == a.ContentHash() {
 		t.Error("the content hash ignores the background")
@@ -726,7 +727,7 @@ func TestStoreInfoAndHealth(t *testing.T) {
 	a := create(ctx, "Technical User")
 
 	info := store.Info(ctx, a)
-	if info.Name != "Technical User" || info.Initials != "TU" || info.Width != 100 || info.Height != 100 || len(info.Hash) != 8 {
+	if info.Name != "Technical User" || info.Initials != "TU" || info.Width != 100 || info.Height != 100 || len(info.Hash) != 16 {
 		t.Errorf("info %+v", info)
 	}
 	if len(info.Sizes) != 1 || info.Sizes[0] != "tiny" || info.Estimates.PNG != 35000 {
@@ -775,13 +776,13 @@ func TestStoreBatchQualityAndDirectories(t *testing.T) {
 	if err != nil || len(items) != 2 {
 		t.Fatalf("PutBatch: %v (%d files)", err, len(items))
 	}
-	wants := map[string]string{}
+	wants := map[string]*regexp.Regexp{}
 	for _, name := range []string{"Ann Lee", "Bo Ray"} {
-		wants[name] = "avatars/" + strings.ReplaceAll(name, " ", "_") + "_" + create(ctx, name).ContentHash() + ".png"
+		wants[name] = regexp.MustCompile(`^avatars/` + strings.ReplaceAll(name, " ", "_") + `_[0-9a-f]{16}\.png$`)
 	}
 	for _, item := range items {
-		if item.Stored.Path != wants[item.Name] {
-			t.Errorf("%s stored at %s, want %s", item.Name, item.Stored.Path, wants[item.Name])
+		if !wants[item.Name].MatchString(item.Stored.Path) {
+			t.Errorf("%s stored at %s", item.Name, item.Stored.Path)
 		}
 		if exists, _ := storage.From(ctx).Exists(ctx, item.Stored.Path); !exists {
 			t.Errorf("%s is not on the disk", item.Stored.Path)

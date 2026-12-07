@@ -97,11 +97,11 @@ func NotModified(r *web.Request, a avatar.Avatar, format avatar.Format, opts ...
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return res, nil
 	}
-	ifNoneMatch := strings.TrimSpace(r.Header.Get("If-None-Match"))
+	ifNoneMatch := strings.TrimSpace(strings.Join(r.Header.Values("If-None-Match"), ","))
 	notModified := false
 	if ifNoneMatch != "" {
 		notModified = etagMatches(ifNoneMatch, res.Header.Get("ETag"))
-	} else if since := r.Header.Get("If-Modified-Since"); since != "" {
+	} else if since := strings.Join(r.Header.Values("If-Modified-Since"), ","); since != "" {
 		if modifiedAt, err := http.ParseTime(since); err == nil {
 			if lastModified, err := http.ParseTime(res.Header.Get("Last-Modified")); err == nil {
 				notModified = !modifiedAt.Before(lastModified)
@@ -140,25 +140,28 @@ func response(ctx context.Context, a avatar.Avatar, format avatar.Format, opts [
 	if err != nil {
 		return nil, err
 	}
-	at := s.settings.clock()
+	now := s.settings.clock()
+	lastModified := now
 	if set.lastModified != nil {
-		at = *set.lastModified
+		lastModified = *set.lastModified
 	}
-	return newResponse(at, set, format, body), nil
+	return newResponse(now, lastModified, set, format, body), nil
 }
 
-func newResponse(at time.Time, set responseSettings, format avatar.Format, body []byte) *web.Response {
+// newResponse builds the response. now is the time it is sent, which sets a
+// public Expires; lastModified is the avatar's date, which sets Last-Modified.
+func newResponse(now, lastModified time.Time, set responseSettings, format avatar.Format, body []byte) *web.Response {
 	sum := sha256.Sum256(body)
 	etag := `"` + hex.EncodeToString(sum[:]) + `"`
 	header := http.Header{}
 	header.Set("Content-Type", format.ContentType())
 	if set.public {
 		header.Set("Cache-Control", "public, max-age="+strconv.Itoa(int(set.maxAge/time.Second)))
-		header.Set("Expires", at.Add(set.maxAge).UTC().Format(http.TimeFormat))
+		header.Set("Expires", now.Add(set.maxAge).UTC().Format(http.TimeFormat))
 	} else {
 		header.Set("Cache-Control", "private, no-store")
 	}
-	header.Set("Last-Modified", at.UTC().Format(http.TimeFormat))
+	header.Set("Last-Modified", lastModified.UTC().Format(http.TimeFormat))
 	header.Set("ETag", etag)
 	return &web.Response{Status: http.StatusOK, Header: header, Body: body}
 }

@@ -145,11 +145,14 @@ func (w Watermark) resolve(st *state) (fontSize float64, margin int) {
 	return fontSize, margin
 }
 
-func drawWatermark(img *image.NRGBA, wm Watermark, st *state) error {
+func drawWatermark(img *image.NRGBA, wm Watermark, st *state) (err error) {
 	if wm.text == "" {
 		return nil
 	}
 	fontSize, margin := wm.resolve(st)
+	if fontSize < 1 {
+		return fmt.Errorf("%w: the image is %d pixels wide, too small for a watermark (its font size would be %v)", ErrLimitExceeded, st.width, fontSize)
+	}
 	c, err := parseColor(wm.color)
 	if err != nil {
 		return fmt.Errorf("avatar: watermark: %w", err)
@@ -160,8 +163,17 @@ func drawWatermark(img *image.NRGBA, wm Watermark, st *state) error {
 		return fmt.Errorf("avatar: watermark: %w", err)
 	}
 	m := measureLine(face, wm.text)
+	if m.over {
+		return fmt.Errorf("%w: a glyph of the watermark is larger than the raster budget", ErrLimitExceeded)
+	}
 	if !m.ok {
 		return nil
+	}
+	// The text has to fit between the margins: an image too small for it is an
+	// error, not a clipped watermark.
+	if m.xmax-m.xmin > st.width-2*margin || m.ymax-m.ymin > st.height-2*margin {
+		return fmt.Errorf("%w: the watermark %q is %dx%d pixels and does not fit a %dx%d image inside a %d pixel margin",
+			ErrLimitExceeded, wm.text, m.xmax-m.xmin, m.ymax-m.ymin, st.width, st.height, margin)
 	}
 
 	// The baseline origin that keeps the ink inside the margin at the corner.
@@ -289,8 +301,8 @@ func SpriteSheetWithWidth(columns int, avatars ...Avatar) (*image.NRGBA, error) 
 	if len(avatars) == 0 || len(avatars) > MaxSpriteVariations {
 		return nil, fmt.Errorf("%w: a sprite sheet needs 1..%d avatars, got %d", ErrLimitExceeded, MaxSpriteVariations, len(avatars))
 	}
-	if columns < len(avatars) {
-		return nil, fmt.Errorf("%w: %d columns cannot hold %d avatars", ErrInvalidOption, columns, len(avatars))
+	if columns < len(avatars) || columns > MaxSpriteVariations {
+		return nil, fmt.Errorf("%w: %d columns must hold the %d avatars and be at most %d", ErrInvalidOption, columns, len(avatars), MaxSpriteVariations)
 	}
 	slot, row := 0, 0
 	for _, a := range avatars {

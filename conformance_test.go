@@ -714,14 +714,18 @@ func TestConformanceInitials(t *testing.T) {
 	}
 }
 
-// runInitialsSweep compares PHP's output for a list of inputs, keyed by the
-// input, and reports at most ten differences.
+// runInitialsSweep compares PHP's output for a list of inputs with Go's. The
+// fixture holds them as an object from each input to PHP's result, in order;
+// at most ten differences are reported.
 func runInitialsSweep(t *testing.T, expected *ordered, got func(string) string) {
 	t.Helper()
-	entries := expected.member("value").list()
+	results := expected.member("value")
+	if results == nil || results.kind != 'o' || len(results.keys) == 0 {
+		t.Fatalf("the sweep holds no input -> result object: %v", results)
+	}
 	failures := 0
-	for _, entry := range entries {
-		input, want := entry.member("key").string(), entry.member("value").string()
+	for _, input := range results.keys {
+		want := results.obj[input].string()
 		if have := got(input); have != want {
 			if failures < 10 {
 				t.Errorf("%q: got %q, PHP %q", input, have, want)
@@ -730,7 +734,7 @@ func runInitialsSweep(t *testing.T, expected *ordered, got func(string) string) 
 		}
 	}
 	if failures > 0 {
-		t.Errorf("%d of %d inputs differ", failures, len(entries))
+		t.Errorf("%d of %d inputs differ", failures, len(results.keys))
 	}
 }
 

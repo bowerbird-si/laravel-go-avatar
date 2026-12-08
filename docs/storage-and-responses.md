@@ -121,7 +121,7 @@ other file in the directory is left alone and not counted. A max age of zero or 
 | Call | Returns |
 | --- | --- |
 | `store.Info(ctx, a)` | The avatar's attributes and the package's configuration. |
-| `store.API(ctx, a, format, size)` | A JSON payload with the avatar's URL, a blurred placeholder and a URL per responsive size, as PHP's `apiResponse` does. |
+| `store.API(ctx, a, format, size)` | A JSON payload with the avatar's URL, a blurred placeholder and a URL per responsive size, as PHP's `apiResponse` does. An error that wraps `avatar.ErrLimitExceeded` when the cap took a file the payload would name. |
 | `store.Health(ctx)` | `healthy`, `degraded` or `unhealthy`, one check per dependency, warnings and the statistics. |
 
 `a.Placeholder(width, height)` returns the blurred placeholder alone, as a PNG data URI.

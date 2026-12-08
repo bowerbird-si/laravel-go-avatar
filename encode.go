@@ -248,9 +248,12 @@ func (a Avatar) EncodeTo(w io.Writer, format Format, opts ...EncodeOption) error
 }
 
 // ValidateEncode reports whether format can be encoded with opts, before
-// anything is rendered or written: an option that cannot be used, or a
-// watermark with SVG, is an error.
+// anything is rendered or written: an unknown format, an option that cannot
+// be used, or a watermark with SVG, is an error.
 func ValidateEncode(format Format, opts ...EncodeOption) error {
+	if !format.valid() {
+		return fmt.Errorf("%w: %d", ErrUnsupportedFormat, format)
+	}
 	set, err := applyEncodeOptions(opts)
 	if err != nil {
 		return err
@@ -372,7 +375,9 @@ func (a Avatar) DataURI(format Format, opts ...EncodeOption) (string, error) {
 // never damages an existing one. path is the application's to choose: pass a
 // constant or a path built with [SanitizeFilename], never a request's value.
 func (a Avatar) Save(path string, opts ...EncodeOption) error {
-	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")
+	// The extension goes to the parser as it is: the parser bounds it before it
+	// changes anything, so a long one from a request is refused unread.
+	ext := strings.TrimPrefix(filepath.Ext(path), ".")
 	format, err := ParseFormat(ext)
 	if err != nil {
 		// The path is not repeated: its file name can come from a request.

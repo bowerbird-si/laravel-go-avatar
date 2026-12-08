@@ -102,9 +102,10 @@ func NotModified(r *web.Request, a avatar.Avatar, format avatar.Format, opts ...
 		// RFC 9110 section 13.1.3: If-Modified-Since is ignored whenever
 		// If-None-Match is present, even when it has no content.
 		notModified = etagMatches(values, res.Header.Get("ETag"))
-	} else if since := r.Header.Get("If-Modified-Since"); len(since) <= maxHTTPDateBytes {
-		// One field line of a bounded length: an HTTP date is 29 bytes.
-		if modifiedAt, err := http.ParseTime(since); err == nil {
+	} else if dates := r.Header.Values("If-Modified-Since"); len(dates) == 1 && len(dates[0]) <= maxHTTPDateBytes {
+		// One field line of a bounded length: an HTTP date is 29 bytes, and
+		// RFC 9110 section 13.1.3 has a field with more members ignored.
+		if modifiedAt, err := http.ParseTime(dates[0]); err == nil {
 			if lastModified, err := http.ParseTime(res.Header.Get("Last-Modified")); err == nil {
 				notModified = !modifiedAt.Before(lastModified)
 			}

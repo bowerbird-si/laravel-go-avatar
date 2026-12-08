@@ -43,3 +43,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - A cached SVG hit gets the checks a write gets: a watermark with SVG, or an SVG that is not safe to embed, is refused.
 - An error of a remote disk keeps only a short note and its cause, which can carry a file's URL. Core file errors and the font loaders hide paths, and `Save` no longer repeats its path.
 - `ParseFormat` reads at most 16 bytes, and the Gravatar query escapes a parameter only within the bytes left.
+- `If-Modified-Since` is read only as one field line of at most 64 bytes; more lines never give a 304.
+- Cleanup sees a file only directly in the storage directory or in the export directory, never in a subdirectory of either.
+- `API` fails when the cap took a file its payload would name, and `BatchCreateAndExport` reports an avatar while any of its files is on the disk.
+- `ValidateEncode` refuses an unknown format, `Save` hands its extension to the bounded parser unchanged, and a font that opens but cannot be read no longer puts its path in the error.
+- The Gravatar query never exceeds its byte limit, and collects at most the keys a query can hold.

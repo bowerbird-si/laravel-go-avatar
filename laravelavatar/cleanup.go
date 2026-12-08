@@ -70,45 +70,30 @@ func (s *Store) eachOwnFile(ctx context.Context, disk *storage.Disk, dir string,
 	return nil
 }
 
-// ownFile reports whether p, listed under dir, is a file this package writes.
-// It lies directly in dir, or in the other of the package's two directories
-// when that lies inside dir, and its name is the one the package gives a file
-// in its own directory: <storage name>_<file id>.<ext> in the storage
-// directory; <file id>[_<size name>].<ext> and <sanitized name>_sprite.<ext>
-// with a raster extension in the export directory, a sprite sheet being a
-// raster. Any other file under dir is not the package's.
+// ownFile reports whether p, listed under dir, is a file this package writes:
+// it lies directly in one of the package's two directories, and its name is
+// the one the package gives a file there. In the storage directory that is
+// <storage name>_<file id>.<ext>; in the export directory
+// <file id>[_<size name>].<ext> and <sanitized name>_sprite.<ext> with a
+// raster extension, a sprite sheet being a raster. Any other file under dir,
+// in a subdirectory of either or elsewhere, is not the package's.
 func (s *Store) ownFile(dir, p string) bool {
-	storageDir, exportDir := s.svc.settings.directory, s.svc.settings.exportDir
-	relative, ok := strings.CutPrefix(p, dir+"/")
-	if !ok {
+	if !strings.HasPrefix(p, dir+"/") {
 		return false
 	}
-	inStorage, inExport := dir == storageDir, dir == exportDir
-	if strings.Contains(relative, "/") {
-		// A file in a subdirectory is the package's only when that is the
-		// other of its directories, nested inside dir.
-		switch {
-		case inStorage && exportDir != dir && strings.HasPrefix(p, exportDir+"/"):
-			inStorage, inExport = false, true
-		case inExport && storageDir != dir && strings.HasPrefix(p, storageDir+"/"):
-			inStorage, inExport = true, false
-		default:
-			return false
-		}
-	}
-	dot := strings.LastIndexByte(relative, '.')
+	parent, name := path.Dir(p), path.Base(p)
+	dot := strings.LastIndexByte(name, '.')
 	if dot < 1 {
 		return false
 	}
-	slash := strings.LastIndexByte(relative[:dot], '/')
-	base, ext := relative[slash+1:dot], relative[dot+1:]
+	base, ext := name[:dot], name[dot+1:]
 	if !knownExtension(ext) {
 		return false
 	}
-	if inStorage && storageNamed(base) {
+	if parent == s.svc.settings.directory && storageNamed(base) {
 		return true
 	}
-	return inExport && exportNamed(base, ext)
+	return parent == s.svc.settings.exportDir && exportNamed(base, ext)
 }
 
 // knownExtension reports whether ext is that of a format the package writes.
@@ -545,7 +530,9 @@ type Dimensions struct {
 // API builds the JSON payload of an avatar for an API endpoint: the stored
 // file, a blurred placeholder and the files per responsive size. A size that
 // is not a responsive size leaves the avatar's dimensions, as in PHP. On a
-// disk without public URLs the fields hold the file paths instead.
+// disk without public URLs the fields hold the file paths instead. The call
+// fails with an error that wraps [avatar.ErrLimitExceeded] when the cap took
+// a file the payload would name.
 func (s *Store) API(ctx context.Context, a avatar.Avatar, format avatar.Format, size string) (APIPayload, error) {
 	sized, err := s.resize(a, size)
 	if err != nil {
@@ -563,12 +550,20 @@ func (s *Store) API(ctx context.Context, a avatar.Avatar, format avatar.Format, 
 	if err != nil {
 		return APIPayload{}, err
 	}
+	// Every file the response names is checked at the end: a later write can
+	// have the cap remove one an earlier step stored.
+	files := []string{stored.Path}
 	urls := map[string]string{}
 	for _, known := range s.svc.settings.sizes {
-		urls[known.Name], err = s.address(ctx, sized, format, known.Name)
+		url, key, err := s.address(ctx, sized, format, known.Name)
 		if err != nil {
 			return APIPayload{}, err
 		}
+		urls[known.Name] = url
+		files = append(files, key)
+	}
+	if err := s.promise(ctx, files); err != nil {
+		return APIPayload{}, err
 	}
 	address := stored.URL
 	if address == "" {
@@ -592,24 +587,52 @@ func (s *Store) API(ctx context.Context, a avatar.Avatar, format avatar.Format, 
 	}, nil
 }
 
-// address is a stored file's public URL, or its path when the disk has none.
-func (s *Store) address(ctx context.Context, a avatar.Avatar, format avatar.Format, size string) (string, error) {
-	p, err := s.CachedKey(ctx, a, format, size)
+// promise enforces the cap once more for the files a call is about to name,
+// and fails when one of them is gone: a later write can have the cap remove
+// a file an earlier step of the same call stored.
+func (s *Store) promise(ctx context.Context, files []string) error {
+	disk, err := s.svc.disk(ctx)
 	if err != nil {
-		return "", err
+		return err
+	}
+	_, quotaErr := s.enforceQuota(ctx, disk, files)
+	detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	missing := 0
+	for _, p := range files {
+		exists, err := disk.Exists(detached, p)
+		if err != nil {
+			return errors.Join(quotaErr, hidePath(err))
+		}
+		if !exists {
+			missing++
+		}
+	}
+	if missing > 0 {
+		quotaErr = errors.Join(quotaErr, fmt.Errorf("%w: the storage cap removed %d of the %d files this call named; raise the cap or store smaller files", avatar.ErrLimitExceeded, missing, len(files)))
+	}
+	return quotaErr
+}
+
+// address is a stored file's public URL, or its path when the disk has none,
+// with that path.
+func (s *Store) address(ctx context.Context, a avatar.Avatar, format avatar.Format, size string) (address, key string, err error) {
+	key, err = s.CachedKey(ctx, a, format, size)
+	if err != nil {
+		return "", "", err
 	}
 	disk, err := s.svc.disk(ctx)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	url, err := publicURL(ctx, disk, p)
+	url, err := publicURL(ctx, disk, key)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if url == "" {
-		return p, nil
+		return key, key, nil
 	}
-	return url, nil
+	return url, key, nil
 }
 
 // HealthReport is what [Store.Health] returns, PHP's HDAvatar::healthCheck.

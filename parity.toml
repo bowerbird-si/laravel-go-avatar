@@ -428,7 +428,7 @@ id = "avatar.raster.base64"
 upstream = "Avatar::toBase64 (with caching)"
 status = "diverged"
 core = true
-reason = "The key, the prefix and the lifetime match PHP's, and a hit is served without a render. PHP serves any nonempty cached string; here an entry must be a complete PNG that decodes before it is served. With a lifetime of zero or less the cache is neither read nor written here, where PHP still writes the rendered value."
+reason = "The key and the prefix match PHP's, and the lifetime does for a positive one; a hit is served without a render. PHP serves any nonempty cached string; here an entry must be a complete PNG that decodes before it is served. With a lifetime of zero or less the cache is neither read nor written here, where PHP still writes the rendered value."
 tests = [
   "conformance_hd_test.go::TestConformanceRasterOutput",
   "laravelavatar/laravelavatar_test.go::TestBase64CacheFollowsThePHPScenarios",

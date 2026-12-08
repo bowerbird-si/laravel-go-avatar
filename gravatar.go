@@ -3,7 +3,6 @@ package avatar
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -45,11 +44,11 @@ func buildGravatarURL(name string, width int, includeSize bool, params map[strin
 	b.WriteString("https://www.gravatar.com/avatar/")
 	b.WriteString(hex.EncodeToString(sum[:]))
 
-	// The parameters are read in key order straight from the caller's map,
-	// whose size is the caller's cost, and each is escaped only within the
-	// bytes left: a long value from a request costs a look at its length, not
-	// a copy.
-	keys := slices.Sorted(maps.Keys(params))
+	// The parameters are read in key order, and only as many as a query can
+	// hold are ever collected; each is escaped only within the bytes left, so
+	// a long key or value from a request costs a look at its length, not a
+	// copy. Walking the map is the caller's cost, since the caller built it.
+	keys := firstKeys(params, MaxGravatarParams, MaxGravatarQueryBytes)
 	_, sizeGiven := params["s"]
 	withSize := includeSize && width != 0 && !sizeGiven
 	budget, kept := MaxGravatarQueryBytes, 0
@@ -64,6 +63,9 @@ func buildGravatarURL(name string, width int, includeSize bool, params map[strin
 		rest := budget - len(escapedKey) - 1 // the "="
 		if kept > 0 {
 			rest-- // the "&"
+		}
+		if rest < 0 {
+			return false // no room for the "="
 		}
 		escapedValue, ok := escapeWithin(value, rest)
 		if !ok {
@@ -130,6 +132,9 @@ func asciiLower(s string) string {
 // than limit. It looks at s only as far as the limit reaches, and builds
 // nothing that does not fit.
 func escapeWithin(s string, limit int) (string, bool) {
+	if limit < 0 {
+		return "", false
+	}
 	const upperHex = "0123456789ABCDEF"
 	n := 0
 	for i := 0; i < len(s); i++ {
@@ -158,6 +163,28 @@ func escapeWithin(s string, limit int) (string, bool) {
 		}
 	}
 	return b.String(), true
+}
+
+// firstKeys returns up to n keys of params in key order without collecting the
+// map: a key longer than limit, which no query can hold, is passed over
+// unread, and no more than n keys are kept at any time.
+func firstKeys(params map[string]string, n, limit int) []string {
+	keys := make([]string, 0, min(n, len(params)))
+	for k := range params {
+		if len(k) > limit {
+			continue
+		}
+		i, _ := slices.BinarySearch(keys, k)
+		if i == n {
+			continue // larger than every key kept
+		}
+		if len(keys) < n {
+			keys = append(keys, "")
+		}
+		copy(keys[i+1:], keys[i:])
+		keys[i] = k
+	}
+	return keys
 }
 
 func isRFC3986Unreserved(c byte) bool {

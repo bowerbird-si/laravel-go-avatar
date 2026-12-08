@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -362,6 +363,72 @@ func TestFormatNamesAreBounded(t *testing.T) {
 	}
 	if got, err := ParseFormat(" PnG "); err != nil || got != PNGFormat {
 		t.Errorf("a padded format name: %v, %v", got, err)
+	}
+}
+
+func TestGravatarQueryStaysWithinItsLimit(t *testing.T) {
+	a, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A key as long as the whole query leaves no room for the "=".
+	if url := a.GravatarWithoutSize(map[string]string{strings.Repeat("x", MaxGravatarQueryBytes): ""}); strings.Contains(url, "?") {
+		t.Errorf("a query over its limit was written: %d bytes", len(url))
+	}
+	if url := a.GravatarWithoutSize(map[string]string{strings.Repeat("x", MaxGravatarQueryBytes-1): ""}); !strings.HasSuffix(url, "?"+strings.Repeat("x", MaxGravatarQueryBytes-1)+"=") {
+		t.Error("a query of exactly the limit was refused")
+	}
+}
+
+func TestGravatarKeepsTheFirstKeys(t *testing.T) {
+	a, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := map[string]string{}
+	for i := range 500 {
+		params["k"+strings.Repeat("0", 3-len(strconv.Itoa(i)))+strconv.Itoa(i)] = "v"
+	}
+	if url := a.GravatarWithoutSize(params); !strings.Contains(url, "?k000=v") || !strings.Contains(url, "&k031=v") || strings.Contains(url, "k032=") {
+		t.Errorf("the first 32 keys were not kept in key order: %s", url)
+	}
+	// A key longer than the whole query sorts first and is passed over.
+	delete(params, "k000")
+	params[strings.Repeat("a", MaxGravatarQueryBytes+1)] = "v"
+	if url := a.GravatarWithoutSize(params); strings.Contains(url, "aaaa") || !strings.Contains(url, "?k001=v") {
+		t.Errorf("a key too long for any query was not passed over: %s", url)
+	}
+}
+
+func TestFontErrorsHideThePath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "M4RKER")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A directory opens like a file and fails only when it is read.
+	for _, path := range []string{dir, filepath.Join(dir, "M4RKER.ttf")} {
+		if _, err := LoadFont(path); !errors.Is(err, ErrInvalidFont) || strings.Contains(err.Error(), "M4RKER") {
+			t.Errorf("a font that cannot be read: %v", err)
+		}
+	}
+}
+
+func TestValidateEncodeRefusesWhatEncodingRefuses(t *testing.T) {
+	wm, err := NewWatermark("x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateEncode(Format(255)); !errors.Is(err, ErrUnsupportedFormat) {
+		t.Errorf("an unknown format: %v, want an error that wraps ErrUnsupportedFormat", err)
+	}
+	if err := ValidateEncode(SVGFormat, WithWatermark(wm)); !errors.Is(err, ErrInvalidOption) {
+		t.Errorf("a watermark with SVG: %v, want an error that wraps ErrInvalidOption", err)
+	}
+	if err := ValidateEncode(PNGFormat, WithWatermark(wm)); err != nil {
+		t.Errorf("a watermark with PNG: %v", err)
+	}
+	if _, err := (Avatar{}).Encode(Format(255)); !errors.Is(err, ErrUnsupportedFormat) {
+		t.Errorf("encoding an unknown format: %v, want an error that wraps ErrUnsupportedFormat", err)
 	}
 }
 

@@ -185,7 +185,8 @@ and then throw a `TypeError`, because `save()` returns void. All of them work he
   `public, max-age=31536000`; public caching is an option. The ETag is the SHA-256 of the body, where
   PHP's is its md5. `Response` also serves SVG. `If-None-Match` is read as a list of entity tags that
   must be well formed as a whole: `*` matches only as the whole field, more than 16 lines or 4096 bytes
-  never match, and a present field always takes precedence over `If-Modified-Since`.
+  never match, and a present field always takes precedence over `If-Modified-Since`, which counts
+  only as a single field line.
 - The watermark stays on the image, which is what the PHP method intends: PHP draws it and then
   rebuilds the avatar, which discards it. The text is aligned to its corner, and an image too small
   for it is an error. `opacity` is the real opacity: 0.7 by default, the picture PHP's default
@@ -230,7 +231,7 @@ See the [guide](docs/index.md). It covers [styling](docs/styling.md), [output an
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-96 tests · 146 PHP fixtures · 13 fuzz targets (counted by `kit readme`)
+104 tests · 146 PHP fixtures · 13 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

@@ -131,3 +131,24 @@ func TestDiskErrorsCarryNoKey(t *testing.T) {
 		t.Errorf("a local error: %q", local)
 	}
 }
+
+// TestOwnFileNeedsTheExactDirectory pins which files under the storage
+// directory the cleanup treats as the package's: those directly in it, and
+// those directly in an export directory nested in it, and no file in any
+// other subdirectory.
+func TestOwnFileNeedsTheExactDirectory(t *testing.T) {
+	ctx, _ := testApp(t, WithExportDirectory("avatars/exports"))
+	s := &Store{svc: serviceOf(ctx)}
+	for path, want := range map[string]bool{
+		"avatars/Jane_Doe_0123456789abcdef.png":       true,
+		"avatars/exports/0123456789abcdef_small.png":  true,
+		"avatars/exports/logo_sprite.png":             true,
+		"avatars/exports/other/logo_sprite.png":       false,
+		"avatars/exports/deeper/0123456789abcdef.png": false,
+		"avatars/other/0123456789abcdef_small.png":    false,
+	} {
+		if got := s.ownFile("avatars", path); got != want {
+			t.Errorf("ownFile(avatars, %s) = %v, want %v", path, got, want)
+		}
+	}
+}

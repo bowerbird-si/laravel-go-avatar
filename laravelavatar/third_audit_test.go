@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"github.com/bowerbird-si/laravel-go-avatar"
 	"github.com/bowerbird-si/laravel-go-avatar/laravelavatar"
 	"go.laravel.com/storage"
+	"go.laravel.com/web"
 )
 
 // The tests in this file are the targeted rechecks for the third release audits.
@@ -366,6 +369,83 @@ func TestCleanupKeepsNamesThePackageCannotWrite(t *testing.T) {
 	for _, p := range []string{"avatars/logo_sprite.svg", "avatars/_logo_sprite.png"} {
 		if exists, _ := storage.From(ctx).Exists(ctx, p); !exists {
 			t.Errorf("%s was removed", p)
+		}
+	}
+}
+
+func TestAPIFailsWhenTheCapTookAFileItNames(t *testing.T) {
+	// A cap that holds the small file, but not together with the avatar's own
+	// file: writing the small file has the cap take the own file, which the
+	// payload would still name.
+	sizer := newApp(t, nil, laravelavatar.WithSizes(small))
+	sctx := sizer.Context()
+	a := create(sctx, "Jane Doe")
+	own, err := a.Encode(avatar.PNGFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sized, err := a.Resize(small)
+	if err != nil {
+		t.Fatal(err)
+	}
+	smallPNG, err := sized.Encode(avatar.PNGFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := newApp(t, nil, laravelavatar.WithSizes(small), laravelavatar.WithMaxBytes(int64(len(own)+len(smallPNG)-1)))
+	ctx := app.Context()
+	_, err = laravelavatar.Storage(ctx).API(ctx, create(ctx, "Jane Doe"), avatar.PNGFormat, "")
+	if !errors.Is(err, avatar.ErrLimitExceeded) {
+		t.Errorf("API with the avatar's own file taken by the cap: %v, want an error that wraps ErrLimitExceeded", err)
+	}
+}
+
+func TestBatchKeepsAResultWithAFileLeft(t *testing.T) {
+	// The cap takes the avatar's own file; its responsive file, in a separate
+	// directory, stays on the disk and is reported with the error.
+	app := newApp(t, nil, laravelavatar.WithMaxBytes(1), laravelavatar.WithSizes(small), laravelavatar.WithExportDirectory("exports"))
+	ctx := app.Context()
+	batch, err := laravelavatar.Storage(ctx).BatchCreateAndExport(ctx, []string{"Ann Lee"}, avatar.PNGFormat)
+	if !errors.Is(err, avatar.ErrLimitExceeded) {
+		t.Fatalf("over the cap: %v, want an error that wraps ErrLimitExceeded", err)
+	}
+	result, ok := batch.Avatars["Ann Lee"]
+	if !ok || result.Stored.Path != "" || len(result.Responsive) != 1 {
+		t.Fatalf("the result with one file left was dropped: reported %v, %+v", ok, result)
+	}
+	if exists, _ := storage.From(ctx).Exists(ctx, result.Responsive["small"].Path); !exists {
+		t.Error("the responsive file is not on the disk")
+	}
+}
+
+func TestIfModifiedSinceReadsOneFieldLine(t *testing.T) {
+	frozen := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	app := newApp(t, nil, laravelavatar.WithClock(func() time.Time { return frozen }))
+	ctx := app.Context()
+	a := create(ctx, "Jane Doe")
+	res, err := laravelavatar.ResponseFor(ctx, a, avatar.PNGFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	since := res.Header.Get("Last-Modified")
+	older := frozen.Add(-time.Hour).Format(http.TimeFormat)
+	for name, lines := range map[string][]string{
+		"one line":                  {since},
+		"two of the same line":      {since, since},
+		"a line and an older one":   {since, older},
+		"a line longer than a date": {since + " " + strings.Repeat("x", 64)},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/avatar.png", nil)
+		for _, line := range lines {
+			r.Header.Add("If-Modified-Since", line)
+		}
+		got, err := laravelavatar.NotModified(&web.Request{Request: r.WithContext(ctx)}, a, avatar.PNGFormat)
+		want := http.StatusNotModified
+		if len(lines) > 1 || len(lines[0]) > 64 {
+			want = http.StatusOK
+		}
+		if err != nil || got.Status != want {
+			t.Errorf("%s: status %d, %v; want %d", name, got.Status, err, want)
 		}
 	}
 }

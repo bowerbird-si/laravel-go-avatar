@@ -365,6 +365,9 @@ func FuzzGravatar(f *testing.F) {
 			return
 		}
 		url := a.Gravatar(map[string]string{key: value})
+		if q := strings.IndexByte(url, '?'); q >= 0 && len(url)-q-1 > MaxGravatarQueryBytes {
+			t.Fatalf("a query of %d bytes, over the limit of %d", len(url)-q-1, MaxGravatarQueryBytes)
+		}
 		const prefix = "https://www.gravatar.com/avatar/"
 		const allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:?&=%"
 		if !strings.HasPrefix(url, prefix) {

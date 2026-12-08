@@ -92,10 +92,12 @@ func LoadFontFS(fsys fs.FS, name string) (Typeface, error) {
 	return parseFontWithName(filepath.Base(name), data)
 }
 
+// readLimitedFont reads a font and checks its size. The error of a read hides
+// the path: a font can be chosen by a request.
 func readLimitedFont(r io.Reader) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r, MaxFontBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidFont, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidFont, hidePath(err))
 	}
 	if len(data) == 0 {
 		return nil, fmt.Errorf("%w: empty font data", ErrInvalidFont)

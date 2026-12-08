@@ -853,8 +853,8 @@ type BatchExportResult struct {
 
 // BatchCreateAndExport is [Store.CreateAndExport] for every name. An empty
 // batch is allowed, and so is a repeated name, which is exported once. It
-// reports the avatars whose own file the cap left. The contract of [Store]
-// holds for all the files of the batch together.
+// reports an avatar while any of its files is on the disk. The contract of
+// [Store] holds for all the files of the batch together.
 func (s *Store) BatchCreateAndExport(ctx context.Context, names []string, format avatar.Format, opts ...avatar.EncodeOption) (BatchExportResult, error) {
 	start := s.svc.settings.clock()
 	out := BatchExportResult{Avatars: map[string]ExportResult{}, Format: format}
@@ -903,7 +903,9 @@ func (s *Store) BatchCreateAndExport(ctx context.Context, names []string, format
 	stored := 0
 	for _, g := range groups {
 		reportCreateAndExport(&g.result, g.files)
-		if g.result.Stored.Path != "" {
+		// A result stays when any of its files is on the disk: the cap can
+		// take the avatar's own file and leave a responsive one.
+		if g.result.Stored.Path != "" || len(g.result.Responsive) > 0 {
 			out.Avatars[g.result.Name] = g.result
 			stored++
 		}

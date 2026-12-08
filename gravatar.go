@@ -9,19 +9,23 @@ import (
 )
 
 // The Gravatar query is bounded, so a request cannot make the URL as long as
-// it likes.
+// it likes, nor make the call read a map as large as it likes.
 const (
 	// MaxGravatarParams is the largest number of query parameters kept.
 	MaxGravatarParams = 32
 	// MaxGravatarQueryBytes is the largest encoded query kept, without its "?".
 	MaxGravatarQueryBytes = 4096
+	// MaxGravatarInputKeys is the largest number of parameter keys read. A map
+	// with more adds none of its parameters.
+	MaxGravatarInputKeys = 128
 )
 
 // Gravatar returns the Gravatar URL for the avatar's raw name, matching PHP's
 // Avatar::toGravatar($param). It hashes the ASCII-lowercased, PHP-trimmed name with
 // SHA-256, includes s=<width> unless overridden in params, sorts parameters by key,
 // and RFC 3986 percent-encodes keys and values. Unlike PHP, the query is bounded:
-// at most [MaxGravatarParams] parameters whose encoded form is at most
+// a map with more than [MaxGravatarInputKeys] keys adds no parameter, and
+// otherwise at most [MaxGravatarParams] parameters whose encoded form is at most
 // [MaxGravatarQueryBytes] are kept, in key order, and the rest are left out.
 func (a Avatar) Gravatar(params map[string]string) string {
 	resolved := a.resolved()
@@ -44,10 +48,14 @@ func buildGravatarURL(name string, width int, includeSize bool, params map[strin
 	b.WriteString("https://www.gravatar.com/avatar/")
 	b.WriteString(hex.EncodeToString(sum[:]))
 
+	// A map with more keys than are read adds none of its parameters: the
+	// call does not walk it. The default size still applies.
+	if len(params) > MaxGravatarInputKeys {
+		params = nil
+	}
 	// The parameters are read in key order, and only as many as a query can
 	// hold are ever collected; each is escaped only within the bytes left, so
-	// a long key or value from a request costs a look at its length, not a
-	// copy. Walking the map is the caller's cost, since the caller built it.
+	// a long key or value from a request costs a look at its length, not a copy.
 	keys := firstKeys(params, MaxGravatarParams, MaxGravatarQueryBytes)
 	_, sizeGiven := params["s"]
 	withSize := includeSize && width != 0 && !sizeGiven

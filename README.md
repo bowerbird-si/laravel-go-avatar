@@ -116,7 +116,8 @@ Every ability that differs, with its reason. The parity table counts the covered
   letter case, which PHP's raster accepts. PHP's SVG draws no shape for either and still returns the
   markup.
 - Gravatar query parameters are percent-encoded. PHP concatenates them raw, so a value with `&` or `=`
-  can add or replace a parameter. At most 32 parameters within 4096 bytes are kept; PHP keeps all.
+  can add or replace a parameter. A map with more than 128 keys adds no parameter; otherwise at most
+  32 parameters within 4096 bytes are kept. PHP keeps all.
 - There is no string conversion for PHP's `(string)` cast. Call `Base64` or `DataURI(PNGFormat)`.
 
 **Themes, getters and fonts**
@@ -134,7 +135,8 @@ Every ability that differs, with its reason. The parity table counts the covered
   previous font, which can still render.
 - No error repeats a refused value, such as a name, a color, a watermark text or a size, nor a path
   with a name in it, because those can come from a request. They give the position, the format and
-  the rule instead.
+  the rule instead; an error from a file or a disk is a fixed sentence that keeps its cause
+  reachable with `errors.Is` and `errors.As`.
 - There are no by-name attribute getters (`getAttribute('shape')`). Use the typed getters: `Shape`,
   `Background`, `Width` and the rest.
 
@@ -231,7 +233,7 @@ See the [guide](docs/index.md). It covers [styling](docs/styling.md), [output an
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-104 tests · 146 PHP fixtures · 13 fuzz targets (counted by `kit readme`)
+105 tests · 146 PHP fixtures · 13 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

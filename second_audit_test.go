@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -380,15 +381,21 @@ func TestGravatarQueryStaysWithinItsLimit(t *testing.T) {
 	}
 }
 
+// gravatarKeys builds a parameter map of n keys in key order.
+func gravatarKeys(n int) map[string]string {
+	params := map[string]string{}
+	for i := range n {
+		params["k"+strings.Repeat("0", 3-len(strconv.Itoa(i)))+strconv.Itoa(i)] = "v"
+	}
+	return params
+}
+
 func TestGravatarKeepsTheFirstKeys(t *testing.T) {
 	a, err := New()
 	if err != nil {
 		t.Fatal(err)
 	}
-	params := map[string]string{}
-	for i := range 500 {
-		params["k"+strings.Repeat("0", 3-len(strconv.Itoa(i)))+strconv.Itoa(i)] = "v"
-	}
+	params := gravatarKeys(MaxGravatarInputKeys)
 	if url := a.GravatarWithoutSize(params); !strings.Contains(url, "?k000=v") || !strings.Contains(url, "&k031=v") || strings.Contains(url, "k032=") {
 		t.Errorf("the first 32 keys were not kept in key order: %s", url)
 	}
@@ -397,6 +404,22 @@ func TestGravatarKeepsTheFirstKeys(t *testing.T) {
 	params[strings.Repeat("a", MaxGravatarQueryBytes+1)] = "v"
 	if url := a.GravatarWithoutSize(params); strings.Contains(url, "aaaa") || !strings.Contains(url, "?k001=v") {
 		t.Errorf("a key too long for any query was not passed over: %s", url)
+	}
+}
+
+func TestGravatarDropsTheParametersOfAHugeMap(t *testing.T) {
+	a, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One key more than are read: the map is not walked, none of its keys is
+	// kept, and the default size still applies.
+	params := gravatarKeys(MaxGravatarInputKeys + 1)
+	if url := a.GravatarWithoutSize(params); strings.Contains(url, "?") {
+		t.Errorf("a map with %d keys added a parameter: %s", len(params), url)
+	}
+	if url, want := a.Gravatar(params), a.Gravatar(nil); url != want {
+		t.Errorf("Gravatar with a huge map: %s, want the default size only: %s", url, want)
 	}
 }
 
@@ -411,7 +434,24 @@ func TestFontErrorsHideThePath(t *testing.T) {
 			t.Errorf("a font that cannot be read: %v", err)
 		}
 	}
+	// A filesystem that wraps its errors: the read fails with an error that
+	// holds another one, with the path of the backing file.
+	nested := &fs.PathError{Op: "read", Path: "M4RKER.ttf", Err: &fs.PathError{Op: "open", Path: "backing/M4RKER.ttf", Err: fs.ErrPermission}}
+	if _, err := LoadFontFS(failingFS{nested}, "M4RKER.ttf"); !errors.Is(err, fs.ErrPermission) || strings.Contains(err.Error(), "M4RKER") {
+		t.Errorf("a wrapped read error: %v", err)
+	}
 }
+
+// failingFS is a filesystem whose file opens and then fails every read.
+type failingFS struct{ err error }
+
+func (f failingFS) Open(string) (fs.File, error) { return failingFile(f), nil }
+
+type failingFile struct{ err error }
+
+func (f failingFile) Read([]byte) (int, error)   { return 0, f.err }
+func (f failingFile) Stat() (fs.FileInfo, error) { return nil, f.err }
+func (f failingFile) Close() error               { return nil }
 
 func TestValidateEncodeRefusesWhatEncodingRefuses(t *testing.T) {
 	wm, err := NewWatermark("x")

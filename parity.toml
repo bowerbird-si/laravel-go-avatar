@@ -490,7 +490,7 @@ id = "avatar.gravatar.params"
 upstream = "Avatar::toGravatar (query parameters)"
 status = "diverged"
 core = true
-reason = "Query keys and values are percent-encoded (RFC 3986). PHP concatenates them raw, so a value with & or = can add or replace parameters. The standard Gravatar parameters give the same URL. The query is bounded: at most 32 parameters within 4096 bytes are kept, in key order, where PHP keeps all of them."
+reason = "Query keys and values are percent-encoded (RFC 3986). PHP concatenates them raw, so a value with & or = can add or replace parameters. The standard Gravatar parameters give the same URL. The query is bounded: a map with more than 128 keys adds no parameter, and otherwise at most 32 parameters within 4096 bytes are kept, in key order, where PHP keeps all of them."
 tests = [
   "conformance_test.go::TestConformanceGravatar",
   "testdata/conformance/gravatar.json#gravatar-param-sorted-keys",

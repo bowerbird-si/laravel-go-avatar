@@ -48,3 +48,6 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - `API` fails when the cap took a file its payload would name, and `BatchCreateAndExport` reports an avatar while any of its files is on the disk.
 - `ValidateEncode` refuses an unknown format, `Save` hands its extension to the bounded parser unchanged, and a font that opens but cannot be read no longer puts its path in the error.
 - The Gravatar query never exceeds its byte limit, and collects at most the keys a query can hold.
+- An error from a file or a disk is a fixed sentence that keeps its cause reachable, so a nested error cannot carry a path either.
+- The Gravatar query is built from a map of at most 128 keys; a larger map adds no parameter and is not walked.
+- Cleanup reads a storage key as it is listed and never cleans it, so a key a disk would normalize to the package's own is not counted twice or deleted.

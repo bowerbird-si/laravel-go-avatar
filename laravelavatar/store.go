@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path"
 	"strings"
 	"time"
@@ -94,26 +93,14 @@ func (s *Store) key(dir, name string) (string, error) {
 	return p, nil
 }
 
-// hidePath returns a disk error with what it says about its files left out, so
-// that a file name built from a name is not repeated in it: a remote disk can
-// put an object's key into its error. A local error keeps its message with the
-// path replaced; any other error keeps a short note and its cause, which stays
-// reachable with errors.Is and errors.As.
+// hidePath returns a disk error with its text left out, so that a file name
+// built from a name is not repeated in it: a local error carries its path, and
+// a remote disk can put an object's key into its message, or into a nested
+// one. The error is shown as a fixed sentence with a short note for a common
+// cause; the original stays reachable with errors.Is and errors.As.
 func hidePath(err error) error {
 	if err == nil {
 		return nil
-	}
-	var pathErr *fs.PathError
-	if errors.As(err, &pathErr) {
-		hidden := *pathErr
-		hidden.Path = "<file>"
-		return &hidden
-	}
-	var linkErr *os.LinkError
-	if errors.As(err, &linkErr) {
-		hidden := *linkErr
-		hidden.Old, hidden.New = "<file>", "<file>"
-		return &hidden
 	}
 	return &hiddenError{cause: err, note: causeNote(err)}
 }
@@ -139,6 +126,8 @@ func causeNote(err error) string {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return "the file is not there"
+	case errors.Is(err, fs.ErrExist):
+		return "the file is already there"
 	case errors.Is(err, fs.ErrPermission):
 		return "permission was denied"
 	case errors.Is(err, context.Canceled):

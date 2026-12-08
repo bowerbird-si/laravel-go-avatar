@@ -241,28 +241,24 @@ func TestWriteErrorsCarryNoPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = laravelavatar.Storage(ctx).Put(ctx, create(ctx, "Jane Doe"), avatar.PNGFormat)
-	var pathErr *fs.PathError
+	// The disk's own error, with its paths, stays reachable; the message
+	// shown carries neither the name nor a path.
 	var linkErr *os.LinkError
+	var pathErr *fs.PathError
 	var cause error
 	switch {
-	case errors.As(err, &pathErr):
-		cause = pathErr.Err
-		if pathErr.Path != "<file>" {
-			t.Errorf("the path of the failing write is not hidden: %q", pathErr.Path)
-		}
 	case errors.As(err, &linkErr):
 		cause = linkErr.Err
-		if linkErr.Old != "<file>" || linkErr.New != "<file>" {
-			t.Errorf("the paths of the failing rename are not hidden: %q, %q", linkErr.Old, linkErr.New)
-		}
+	case errors.As(err, &pathErr):
+		cause = pathErr.Err
 	default:
-		t.Fatalf("a failing write: %v, want a filesystem error whose path is hidden", err)
+		t.Fatalf("a failing write: %v, want a filesystem error behind the message", err)
 	}
 	if cause == nil || !errors.Is(err, cause) {
 		t.Errorf("the cause of the write error was lost: %v", err)
 	}
-	if strings.Contains(err.Error(), "Jane") {
-		t.Errorf("the write error carries the name: %q", err)
+	if strings.Contains(err.Error(), "Jane") || strings.Contains(err.Error(), "avatars/") || strings.Contains(err.Error(), ".avatar-") {
+		t.Errorf("the write error carries a path: %q", err)
 	}
 }
 

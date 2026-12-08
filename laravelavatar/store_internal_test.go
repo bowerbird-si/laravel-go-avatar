@@ -111,9 +111,8 @@ func TestACachedSVGHitGetsTheChecksOfAWrite(t *testing.T) {
 	}
 }
 
-// TestDiskErrorsCarryNoKey hides what a remote disk can put in an error, the
-// object key, and keeps the cause reachable; a local error keeps its message
-// with the path replaced.
+// TestDiskErrorsCarryNoKey hides what a disk can put in an error, the object
+// key in its own message or in a nested one, and keeps the cause reachable.
 func TestDiskErrorsCarryNoKey(t *testing.T) {
 	cause := &url.Error{Op: "Put", URL: "https://bucket.s3.example/avatars/Jane_Doe_0123456789abcdef.png?sig=secret", Err: errors.New("503 for avatars/Jane_Doe_0123456789abcdef.png")}
 	hidden := hidePath(cause)
@@ -126,9 +125,13 @@ func TestDiskErrorsCarryNoKey(t *testing.T) {
 	if !errors.As(hidden, &urlErr) || urlErr != cause {
 		t.Error("the cause of the disk error is not reachable")
 	}
-	local := hidePath(&fs.PathError{Op: "open", Path: "avatars/Jane_Doe.png", Err: fs.ErrNotExist})
-	if local.Error() != "open <file>: file does not exist" || !errors.Is(local, fs.ErrNotExist) {
-		t.Errorf("a local error: %q", local)
+	// A local error that wraps another one: the inner path is left out too,
+	// and both stay reachable.
+	nested := &fs.PathError{Op: "read", Path: "avatars/.avatar.tmp", Err: &fs.PathError{Op: "open", Path: "avatars/Jane_Doe.png", Err: fs.ErrPermission}}
+	local := hidePath(nested)
+	var inner *fs.PathError
+	if strings.Contains(local.Error(), "Jane") || strings.Contains(local.Error(), "avatar.tmp") || !errors.Is(local, fs.ErrPermission) || !errors.As(local, &inner) || inner != nested {
+		t.Errorf("a local error with a nested cause: %q", local)
 	}
 }
 
@@ -146,6 +149,12 @@ func TestOwnFileNeedsTheExactDirectory(t *testing.T) {
 		"avatars/exports/other/logo_sprite.png":       false,
 		"avatars/exports/deeper/0123456789abcdef.png": false,
 		"avatars/other/0123456789abcdef_small.png":    false,
+		// Keys a disk would normalize to the package's own: never cleaned here.
+		"avatars//Jane_Doe_0123456789abcdef.png":       false,
+		"avatars/./Jane_Doe_0123456789abcdef.png":      false,
+		"avatars/exports//0123456789abcdef_small.png":  false,
+		"avatars/exports/./0123456789abcdef_small.png": false,
+		"avatars/exports/../exports/logo_sprite.png":   false,
 	} {
 		if got := s.ownFile("avatars", path); got != want {
 			t.Errorf("ownFile(avatars, %s) = %v, want %v", path, got, want)

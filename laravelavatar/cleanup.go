@@ -76,12 +76,15 @@ func (s *Store) eachOwnFile(ctx context.Context, disk *storage.Disk, dir string,
 // <storage name>_<file id>.<ext>; in the export directory
 // <file id>[_<size name>].<ext> and <sanitized name>_sprite.<ext> with a
 // raster extension, a sprite sheet being a raster. Any other file under dir,
-// in a subdirectory of either or elsewhere, is not the package's.
+// in a subdirectory of either or elsewhere, is not the package's. The key is
+// read as it is listed, never cleaned: a disk can normalize "avatars//x" to
+// "avatars/x", so such a key would be counted twice and deleted under a
+// name the package never wrote.
 func (s *Store) ownFile(dir, p string) bool {
 	if !strings.HasPrefix(p, dir+"/") {
 		return false
 	}
-	parent, name := path.Dir(p), path.Base(p)
+	directory, name := path.Split(p)
 	dot := strings.LastIndexByte(name, '.')
 	if dot < 1 {
 		return false
@@ -90,10 +93,10 @@ func (s *Store) ownFile(dir, p string) bool {
 	if !knownExtension(ext) {
 		return false
 	}
-	if parent == s.svc.settings.directory && storageNamed(base) {
+	if directory == s.svc.settings.directory+"/" && storageNamed(base) {
 		return true
 	}
-	return parent == s.svc.settings.exportDir && exportNamed(base, ext)
+	return directory == s.svc.settings.exportDir+"/" && exportNamed(base, ext)
 }
 
 // knownExtension reports whether ext is that of a format the package writes.

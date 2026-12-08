@@ -346,6 +346,8 @@ func FuzzSanitizeFilename(f *testing.F) {
 func FuzzGravatar(f *testing.F) {
 	for _, seed := range [][2]string{
 		{"jane@example.com", "d=404"}, {"a b", "s=99999"}, {"", ""}, {"x", "d=https://a.example/x?a=1&b=2"}, {"\xff", "\x00"},
+		// A key as long as the whole query, and one byte shorter with a value.
+		{"x", strings.Repeat("x", MaxGravatarQueryBytes)}, {"x", strings.Repeat("x", MaxGravatarQueryBytes-2) + "=v"},
 	} {
 		f.Add(seed[0], seed[1])
 	}

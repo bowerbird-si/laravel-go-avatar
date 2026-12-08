@@ -40,44 +40,62 @@ func buildGravatarURL(name string, width int, includeSize bool, params map[strin
 	normalized := asciiLower(trimPHP(name))
 	sum := sha256.Sum256([]byte(normalized))
 
-	attrs := make(map[string]string, len(params)+1)
-	if includeSize && width != 0 {
-		attrs["s"] = strconv.Itoa(width)
-	}
-	for k, v := range params {
-		attrs[k] = v
-	}
-
 	var b strings.Builder
 	b.Grow(128)
 	b.WriteString("https://www.gravatar.com/avatar/")
 	b.WriteString(hex.EncodeToString(sum[:]))
 
-	if len(attrs) > 0 {
-		keys := slices.Sorted(maps.Keys(attrs))
-		budget, kept := MaxGravatarQueryBytes, 0
-		for _, k := range keys {
-			key, value := escapeRFC3986(k), escapeRFC3986(attrs[k])
-			size := len(key) + len(value) + 1
-			if kept > 0 {
-				size++
+	// The parameters are read in key order straight from the caller's map,
+	// whose size is the caller's cost, and each is escaped only within the
+	// bytes left: a long value from a request costs a look at its length, not
+	// a copy.
+	keys := slices.Sorted(maps.Keys(params))
+	_, sizeGiven := params["s"]
+	withSize := includeSize && width != 0 && !sizeGiven
+	budget, kept := MaxGravatarQueryBytes, 0
+	write := func(key, value string) bool {
+		if kept >= MaxGravatarParams {
+			return false
+		}
+		escapedKey, ok := escapeWithin(key, budget)
+		if !ok {
+			return false
+		}
+		rest := budget - len(escapedKey) - 1 // the "="
+		if kept > 0 {
+			rest-- // the "&"
+		}
+		escapedValue, ok := escapeWithin(value, rest)
+		if !ok {
+			return false
+		}
+		budget -= len(escapedKey) + len(escapedValue) + 1
+		if kept > 0 {
+			b.WriteByte('&')
+			budget--
+		} else {
+			b.WriteByte('?')
+		}
+		b.WriteString(escapedKey)
+		b.WriteByte('=')
+		b.WriteString(escapedValue)
+		kept++
+		return true
+	}
+	for _, k := range keys {
+		if withSize && k > "s" {
+			withSize = false
+			if !write("s", strconv.Itoa(width)) {
+				return b.String()
 			}
-			if kept >= MaxGravatarParams || size > budget {
-				break // the query is bounded, whatever the parameters hold
-			}
-			budget -= size
-			if kept == 0 {
-				b.WriteByte('?')
-			} else {
-				b.WriteByte('&')
-			}
-			b.WriteString(key)
-			b.WriteByte('=')
-			b.WriteString(value)
-			kept++
+		}
+		if !write(k, params[k]) {
+			return b.String()
 		}
 	}
-
+	if withSize {
+		write("s", strconv.Itoa(width))
+	}
 	return b.String()
 }
 
@@ -108,20 +126,27 @@ func asciiLower(s string) string {
 	return string(out)
 }
 
-func escapeRFC3986(s string) string {
+// escapeWithin is s as RFC 3986 writes it, and false when that would be longer
+// than limit. It looks at s only as far as the limit reaches, and builds
+// nothing that does not fit.
+func escapeWithin(s string, limit int) (string, bool) {
 	const upperHex = "0123456789ABCDEF"
-	needsEscape := false
+	n := 0
 	for i := 0; i < len(s); i++ {
+		size := 1
 		if !isRFC3986Unreserved(s[i]) {
-			needsEscape = true
-			break
+			size = 3
 		}
+		if n+size > limit {
+			return "", false
+		}
+		n += size
 	}
-	if !needsEscape {
-		return s
+	if n == len(s) {
+		return s, true
 	}
 	var b strings.Builder
-	b.Grow(len(s) + 12)
+	b.Grow(n)
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if isRFC3986Unreserved(c) {
@@ -132,7 +157,7 @@ func escapeRFC3986(s string) string {
 			b.WriteByte(upperHex[c&0x0f])
 		}
 	}
-	return b.String()
+	return b.String(), true
 }
 
 func isRFC3986Unreserved(c byte) bool {

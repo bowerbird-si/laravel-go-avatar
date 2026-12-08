@@ -74,11 +74,11 @@ them changes nothing, as in PHP; a size name that could not be part of a file na
 format, or an avatar whose SVG fails its safety check, is an error.
 
 Every call creates or places everything it can before the first file, and returns the files it wrote
-together with an error that stops it midway. When the storage directory is over its cap after a
-write, a cleanup runs; a file of that call which it removes is an error that wraps
-`avatar.ErrLimitExceeded`, so a result without an error names a file that is on the disk. Exports
-count for the cap when the export directory overlaps the storage directory, as both are `avatars` by
-default.
+together with an error that stops it midway. The cap is enforced once for all the files of a call:
+when the storage directory is over it after the write, a cleanup runs, and a file of that call which
+it removes is an error that wraps `avatar.ErrLimitExceeded`, so a result without an error names a
+file that is on the disk. Exports count for the cap when the export directory overlaps the storage
+directory, as both are `avatars` by default.
 
 The name part of a stored file keeps letters, digits, `-` and `_` and replaces every other byte with
 `_`, at most 100 of them, so `Jane Doe` becomes `Jane_Doe`. PHP adds the date to the name; here it is
@@ -89,8 +89,8 @@ reads its size, and resolves the URL for the request. The location can only name
 request would store; a cached location whose file is gone makes it store the avatar again.
 
 A stored SVG is read back before `CachedKey`, `CachedURL` or `CachedOrStore` answers it, and must hold
-the avatar's own markup; one that does not is an error that wraps `avatar.ErrUnsafeSVG`. Raster files
-are not read back.
+the avatar's own safe markup, after the checks a write gets; one that does not is an error that wraps
+`avatar.ErrUnsafeSVG`. Raster files are not read back.
 
 ## Cleanup and statistics
 

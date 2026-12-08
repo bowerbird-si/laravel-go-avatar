@@ -35,3 +35,11 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - `CacheKey` hashes the font size's exact bits, as `ContentHash` does.
 - The Gravatar query keeps at most 32 parameters within 4096 bytes, a theme selection at most 64 names, and `SanitizeFilename` reads at most the first 192 bytes of a name.
 - `Save` refuses a watermark with SVG before it creates a file, and sets the file's mode through the open file.
+- `If-None-Match` tags are validated as RFC 9110 entity tags: an empty tag is allowed, a space or another forbidden byte inside one is not, and only a space or a tab may surround `*`. `If-Modified-Since` reads one field line of at most 64 bytes.
+- The base64 cache reads an empty IDAT chunk, which a valid file can hold, and a cached file cut short at one no longer panics the reader.
+- A watermark's ink is bounded as a sum, not only by its box. A glyph the font lacks is charged before it is passed over, and passed over before its mask is asked for.
+- The cap is enforced once for all the files of a call: exports into a directory nested in the storage directory count for it, an export stopped midway still holds it, and a cancelled request no longer stops the cleanup.
+- Cleanup sees a sprite sheet only with a raster extension and a name the sanitizer would not change.
+- A cached SVG hit gets the checks a write gets: a watermark with SVG, or an SVG that is not safe to embed, is refused.
+- An error of a remote disk keeps only a short note and its cause, which can carry a file's URL. Core file errors and the font loaders hide paths, and `Save` no longer repeats its path.
+- `ParseFormat` reads at most 16 bytes, and the Gravatar query escapes a parameter only within the bytes left.

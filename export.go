@@ -171,11 +171,11 @@ func runExports(dir string, plan []exportPlan, opts []EncodeOption) ([]ExportedF
 		return nil, err
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, fmt.Errorf("avatar: %w", err)
+		return nil, fmt.Errorf("avatar: %w", hidePath(err))
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, fmt.Errorf("avatar: %w", err)
+		return nil, fmt.Errorf("avatar: %w", hidePath(err))
 	}
 	defer root.Close()
 
@@ -188,7 +188,7 @@ func runExports(dir string, plan []exportPlan, opts []EncodeOption) ([]ExportedF
 		}
 		files[i] = p.file
 		if err := writeFileAtomic(root, filepath.Base(p.file.Path), data); err != nil {
-			return files[:i], fmt.Errorf("avatar: writing export %d (%s): %w", i, p.format, err)
+			return files[:i], fmt.Errorf("avatar: writing export %d (%s): %w", i, p.format, hidePath(err))
 		}
 	}
 	return files, nil

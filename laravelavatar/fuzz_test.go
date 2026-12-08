@@ -31,7 +31,7 @@ var etagSeeds = []struct {
 	{`"other", *`, false}, {`*, "x"`, false}, {"* \"abc\"", false},
 	{`"abc"`, true}, {`"other", "abc", "third"`, true}, {`"other", "third", "abc"`, true},
 	{`"other", W/"abc"`, true}, {`W/ "abc"`, false}, {`w/"abc"`, false},
-	{`"a,b", "abc"`, true}, {`" a b ", "abc"`, true}, {`"other"`, false}, {`""`, false},
+	{`"a,b", "abc"`, true}, {`" a b ", "abc"`, false}, {`"other"`, false}, {`""`, false}, {`"", "abc"`, true}, {"\f*", false},
 	{`"abc", "x"`, true}, {`"x" "abc"`, false}, {`"abc", "x`, false}, {`x, "abc"`, false}, {`"abc" x`, false},
 	{`,, "abc"`, true}, {`"x",,, "abc"`, true}, {`"abc", ,`, true}, {` , "abc" , `, true},
 	{`,,`, false}, {" \t ", false},
@@ -55,13 +55,14 @@ func FuzzETagMatches(f *testing.F) {
 		f.Add(seed, `W/"abc"`)
 		f.Add(seed, "abc")
 	}
-	tag := `(?:W/)?"[^"]+"`
+	// An entity tag is a quoted string of entity-tag bytes, possibly empty.
+	tag := `(?:W/)?"[^\x00-\x20"\x7f]*"`
 	valid := regexp.MustCompile(`^[ \t,]*(?:` + tag + `[ \t,]*)*$`)
 	single := regexp.MustCompile(`^` + tag + `$`)
 	f.Fuzz(func(t *testing.T, header, etag string) {
 		lines := strings.Split(header, "\n")
 		got := etagMatches(lines, etag)
-		wildcard := len(lines) == 1 && strings.TrimSpace(lines[0]) == "*"
+		wildcard := len(lines) == 1 && strings.Trim(lines[0], " \t") == "*"
 		wellFormed := true
 		if !wildcard {
 			for _, line := range lines {

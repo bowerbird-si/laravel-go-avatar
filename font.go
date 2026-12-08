@@ -60,7 +60,8 @@ func LoadFont(path string) (Typeface, error) {
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return Typeface{}, fmt.Errorf("%w: %w", ErrInvalidFont, err)
+		// The path is not repeated: a font can be chosen by a request.
+		return Typeface{}, fmt.Errorf("%w: %w", ErrInvalidFont, hidePath(err))
 	}
 	defer f.Close()
 	data, err := readLimitedFont(f)
@@ -81,7 +82,7 @@ func LoadFontFS(fsys fs.FS, name string) (Typeface, error) {
 	}
 	f, err := fsys.Open(name)
 	if err != nil {
-		return Typeface{}, fmt.Errorf("%w: %w", ErrInvalidFont, err)
+		return Typeface{}, fmt.Errorf("%w: %w", ErrInvalidFont, hidePath(err))
 	}
 	defer f.Close()
 	data, err := readLimitedFont(f)

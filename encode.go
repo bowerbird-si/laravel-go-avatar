@@ -36,9 +36,18 @@ const (
 	DefaultJPEGQuality = 90
 )
 
+// MaxFormatNameBytes is the longest format name ParseFormat reads: no format
+// name is longer than four letters.
+const MaxFormatNameBytes = 16
+
 // ParseFormat parses a format name: png, jpg, jpeg, webp or svg, in any case.
-// It accepts what PHP's ImageExport validates, plus svg.
+// It accepts what PHP's ImageExport validates, plus svg. A name longer than
+// any format is refused before it is trimmed or changed, so a long input from
+// a request costs nothing.
 func ParseFormat(name string) (Format, error) {
+	if len(name) > MaxFormatNameBytes {
+		return 0, fmt.Errorf("%w: a format name has at most %d bytes", ErrUnsupportedFormat, MaxFormatNameBytes)
+	}
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "png":
 		return PNGFormat, nil
@@ -221,7 +230,7 @@ func (a Avatar) EncodeTo(w io.Writer, format Format, opts ...EncodeOption) error
 	if !format.valid() {
 		return fmt.Errorf("%w: %d", ErrUnsupportedFormat, format)
 	}
-	if err := checkEncode(format, opts); err != nil {
+	if err := ValidateEncode(format, opts...); err != nil {
 		return err
 	}
 	if format == SVGFormat {
@@ -238,10 +247,10 @@ func (a Avatar) EncodeTo(w io.Writer, format Format, opts ...EncodeOption) error
 	return encodeRaster(w, img, format, set)
 }
 
-// checkEncode validates the options and their combination with the format: a
-// watermark applies to raster formats only. It runs before anything is
-// rendered or written.
-func checkEncode(format Format, opts []EncodeOption) error {
+// ValidateEncode reports whether format can be encoded with opts, before
+// anything is rendered or written: an option that cannot be used, or a
+// watermark with SVG, is an error.
+func ValidateEncode(format Format, opts ...EncodeOption) error {
 	set, err := applyEncodeOptions(opts)
 	if err != nil {
 		return err
@@ -366,16 +375,17 @@ func (a Avatar) Save(path string, opts ...EncodeOption) error {
 	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")
 	format, err := ParseFormat(ext)
 	if err != nil {
-		return fmt.Errorf("%w: cannot read the format from %q", err, path)
+		// The path is not repeated: its file name can come from a request.
+		return fmt.Errorf("%w: cannot read the format from the file extension", err)
 	}
 	// An invalid option, or a watermark with SVG, fails before anything is created.
-	if err := checkEncode(format, opts); err != nil {
+	if err := ValidateEncode(format, opts...); err != nil {
 		return err
 	}
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".avatar-*.tmp")
 	if err != nil {
-		return fmt.Errorf("avatar: %w", err)
+		return fmt.Errorf("avatar: %w", hidePath(err))
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
@@ -385,18 +395,18 @@ func (a Avatar) Save(path string, opts ...EncodeOption) error {
 	}
 	if err := tmp.Sync(); err != nil {
 		tmp.Close()
-		return fmt.Errorf("avatar: %w", err)
+		return fmt.Errorf("avatar: %w", hidePath(err))
 	}
 	// The mode is set through the open file, not by a second lookup of its name.
 	if err := tmp.Chmod(0o644); err != nil {
 		tmp.Close()
-		return fmt.Errorf("avatar: %w", err)
+		return fmt.Errorf("avatar: %w", hidePath(err))
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("avatar: %w", err)
+		return fmt.Errorf("avatar: %w", hidePath(err))
 	}
 	if err := os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("avatar: %w", err)
+		return fmt.Errorf("avatar: %w", hidePath(err))
 	}
 	return nil
 }

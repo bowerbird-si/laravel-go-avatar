@@ -89,7 +89,7 @@ Follows [laravolt/avatar](https://github.com/laravolt/avatar) 8.0.2 (commit `321
 
 | Parity level | Abilities | Covered | Diverged | Planned | PHP fixtures | Last verified |
 | --- | --- | --- | --- | --- | --- | --- |
-| full | 66 | 35 | 31 | 0 | 146 | 2026-12-07 |
+| full | 66 | 33 | 33 | 0 | 146 | 2026-12-07 |
 
 Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/laravel-go-avatar/blob/main/parity.toml), with the tests that cover it or the reason it differs.
 <!-- /kit:parity -->
@@ -157,27 +157,30 @@ and then throw a `TypeError`, because `save()` returns void. All of them work he
 - Cleanup and `Stats` see only files with a name the package gives its own files; any other file in
   the directory is never counted or removed. PHP's `performCleanup` and `cleanup` take every file.
 - A max age of zero removes nothing, where PHP's `setMaxFileAge(0)` and `cleanup(0)` use now as the
-  cutoff and remove every file. Of duplicate files with one modification time, the first in path
-  order stays, where PHP keeps the later one.
+  cutoff and remove every file older than that moment. Of duplicate files with one modification
+  time, the first in path order stays, where PHP keeps the later one.
 - The store keeps no list of exported files: `getExportedFiles` and `clearExportedFiles` have no
   counterpart, and every method returns the files it wrote.
 - `getStorageMetrics` has no counterpart. `Store.Stats` measures the storage directory, the one the cap
   holds, on every call. PHP's `getStorageStats` measures the export directory and reports an average
   file size.
-- `getCachedOrGenerate` caches a URL in PHP and the exact object key here, and accepts a cached
-  location only when it is the path the request itself would store.
+- `getCachedOrGenerate` caches a URL in PHP and the exact object key here. PHP returns the cached
+  URL after checking that a file exists at the path derived from it; here a cached location is
+  accepted only when it is the path the request itself would store.
 - A cached base64 entry is served only when it is a complete PNG that decodes; PHP serves any
-  nonempty cached string.
+  nonempty cached string. With a cache lifetime of zero or less the cache is off here, where PHP
+  still writes each value.
 - A stored SVG is read back before `CachedKey` or `CachedOrStore` answers, and must hold the avatar's
-  own markup. Raster files are not read back.
+  own safe markup; the hit gets the checks a write gets. Raster files are not read back.
 - Every writer creates what it can before the first file, and returns the files it wrote with an
   error that stops it midway. A file the storage cap removes at once is an error that wraps
-  `ErrLimitExceeded`; PHP's store does not check the cap at all.
+  `ErrLimitExceeded`. PHP runs its cap check after a write too, and returns the path whatever the
+  check removed.
 - `createAndExport` and `batchCreateAndExport` store a repeated name once and accept an empty batch.
-  PHP counts every entry and divides by zero on an empty batch. PHP's `createAndExport` builds each
-  responsive variant from a suffixed name, with that name's colors, and stores it with the optimized
-  files; here the same avatar is resized into the export directory. `exportAllFormats` returns one
-  `Stored` per format; PHP returns a URL and a cached URL.
+  PHP counts every entry and divides by zero on an empty batch. PHP's `createAndExport` stores each
+  responsive size under a file name with a suffixed name, in the storage directory; here the same
+  avatar is resized into the export directory. `exportAllFormats` returns one `Stored` per format;
+  PHP returns a URL and a cached URL.
 - Responses default to `Cache-Control: private, no-store`, where PHP's HD response would send
   `public, max-age=31536000`; public caching is an option. The ETag is the SHA-256 of the body, where
   PHP's is its md5. `Response` also serves SVG. `If-None-Match` is read as a list of entity tags that
@@ -196,9 +199,10 @@ and then throw a `TypeError`, because `save()` returns void. All of them work he
   avatar's. PHP's provider also binds `avatar.generator` separately, publishes two configuration
   files and is discovered by Composer. There is nothing to publish or discover here: the settings are
   the `AVATAR_*` variables and the options of `laravelavatar.New`.
-- Every output of `laravelavatar`, and every file the store writes, is checked with the rules of
-  `avatar.SafeSVG`: an avatar whose SVG is not safe to embed is refused with `ErrUnsafeSVG`. PHP
-  embeds whatever its attributes hold.
+- Every SVG output of `laravelavatar`, and every SVG file the store writes, is checked with the
+  rules of `avatar.SafeSVG`: an avatar whose SVG is not safe to embed is refused with
+  `ErrUnsafeSVG`. Raster output is not held to that check, and PHP embeds whatever its attributes
+  hold.
 - The HD size, font size, JPEG quality and responsive sizes are options of the package when the
   application boots. PHP's setters change an existing avatar instead, and its HD constructor forces
   the Imagick driver.
@@ -226,7 +230,7 @@ See the [guide](docs/index.md). It covers [styling](docs/styling.md), [output an
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-86 tests · 146 PHP fixtures · 13 fuzz targets (counted by `kit readme`)
+96 tests · 146 PHP fixtures · 13 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

@@ -171,20 +171,16 @@ func drawWatermark(img *image.NRGBA, wm Watermark, st *state) (err error) {
 	if err != nil {
 		return fmt.Errorf("avatar: watermark: %w", err)
 	}
-	m := measureLine(face, wm.text, fontSize, rasterBudgetFor(st.width, st.height))
+	budget := rasterBudgetFor(st.width, st.height)
+	m := measureLine(face, wm.text, fontSize, budget)
 	if m.over {
 		return fmt.Errorf("%w: a glyph of the watermark is larger than the raster budget", ErrLimitExceeded)
 	}
 	if !m.ink {
 		return nil // nothing to draw, as for blank text
 	}
-	// The text has to fit between the margins, measured as the font engine
-	// measures the ink itself: an image too small for it is an error, not a
-	// clipped watermark.
-	inkW, inkH := m.maxX-m.minX, m.maxY-m.minY
-	if inkW > int64(st.width-2*margin)*64 || inkH > int64(st.height-2*margin)*64 {
-		return fmt.Errorf("%w: a watermark of %dx%d pixels does not fit a %dx%d image inside a %d pixel margin",
-			ErrLimitExceeded, (inkW+63)/64, (inkH+63)/64, st.width, st.height, margin)
+	if err := watermarkFits(m, budget, st.width, st.height, margin); err != nil {
+		return err
 	}
 
 	// The baseline origin that puts the ink at its corner's margin, in the font
@@ -204,6 +200,23 @@ func drawWatermark(img *image.NRGBA, wm Watermark, st *state) (err error) {
 		x, y = wide-edge-m.maxX, tall-edge-m.maxY
 	}
 	drawMeasured(img, face, wm.text, x, y, image.NewUniform(c))
+	return nil
+}
+
+// watermarkFits reports whether a measured watermark can be drawn on an image
+// of width x height inside its margin. Its glyphs are bounded as a sum, since
+// they can overlap and still fit the image, and its ink must lie between the
+// margins, measured as the font engine measures it: an image too small for it
+// is an error, not a clipped watermark.
+func watermarkFits(m glyphMetrics, budget rasterBudget, width, height, margin int) error {
+	if m.area > budget.text {
+		return fmt.Errorf("%w: the watermark needs more raster work than the budget of %d pixels of ink", ErrLimitExceeded, budget.text)
+	}
+	inkW, inkH := m.maxX-m.minX, m.maxY-m.minY
+	if inkW > int64(width-2*margin)*64 || inkH > int64(height-2*margin)*64 {
+		return fmt.Errorf("%w: a watermark of %dx%d pixels does not fit a %dx%d image inside a %d pixel margin",
+			ErrLimitExceeded, (inkW+63)/64, (inkH+63)/64, width, height, margin)
+	}
 	return nil
 }
 

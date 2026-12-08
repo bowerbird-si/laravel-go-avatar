@@ -159,6 +159,9 @@ func measureLine(face font.Face, text string, fontSize float64, budget rasterBud
 			penX += int64(face.Kern(prev, r))
 		}
 		bounds, advance, ok := face.GlyphBounds(r)
+		// The ink is charged before the font says whether it has the glyph:
+		// an engine can size a mask for a missing one before it answers.
+		m.area += inkArea(bounds)
 		if glyphOverBudget(bounds, limit) || inkArea(bounds) > budget.glyph {
 			return glyphMetrics{over: true}
 		}
@@ -170,7 +173,6 @@ func measureLine(face font.Face, text string, fontSize float64, budget rasterBud
 			m.minX, m.maxX = min(m.minX, penX+int64(bounds.Min.X)), max(m.maxX, penX+int64(bounds.Max.X))
 			m.minY, m.maxY = min(m.minY, int64(bounds.Min.Y)), max(m.maxY, int64(bounds.Max.Y))
 			m.ink = true
-			m.area += inkArea(bounds)
 		}
 		bearing := phpRound(float64(bounds.Min.X) / 64)
 		width := phpRound(float64(bounds.Max.X-bounds.Min.X) / 64)
@@ -258,7 +260,7 @@ func drawInitials(img *image.NRGBA, face font.Face, fontSize float64, width, hei
 	x0 := phpTrunc(float64(cx) - float64(blockWidth)/2)
 	y := phpTrunc(float64(cy)-float64(capH)/2) + capH
 
-	d := &font.Drawer{Dst: img, Src: image.NewUniform(fg), Face: face}
+	src := image.NewUniform(fg)
 	for i, line := range lines {
 		m := measured[i]
 		if !m.ok {
@@ -266,20 +268,25 @@ func drawInitials(img *image.NRGBA, face font.Face, fontSize float64, width, hei
 		}
 		// PHP: xAdjustment = intval(round((blockWidth - lineWidth) / 2)), lineWidth = xmax.
 		xAdjust := phpRound(float64(blockWidth-m.xmax) / 2)
-		d.Dot = fixed.P(x0+xAdjust, y+i*leading)
-		d.DrawString(line)
+		origin := fixed.P(x0+xAdjust, y+i*leading)
+		drawMeasured(img, face, line, int64(origin.X), int64(origin.Y), src)
 	}
 	return nil
 }
 
 // drawMeasured draws text glyph by glyph at the pen positions [measureLine]
 // followed: the same kerning, the same advances, added in the same order, so
-// the ink lands where the margins were computed for it.
+// the ink lands where the margins were computed for it. A glyph the font
+// lacks is passed over before its mask is asked for, since an engine can
+// rasterize a fallback before it reports the glyph missing.
 func drawMeasured(img *image.NRGBA, face font.Face, text string, originX, originY int64, src *image.Uniform) {
 	pen, prev := int64(0), rune(-1)
 	for _, r := range text {
 		if prev >= 0 {
 			pen += int64(face.Kern(prev, r))
+		}
+		if _, ok := face.GlyphAdvance(r); !ok {
+			continue
 		}
 		dr, mask, maskp, advance, ok := face.Glyph(fixed.Point26_6{X: fixed.Int26_6(originX + pen), Y: fixed.Int26_6(originY)}, r)
 		if !ok {

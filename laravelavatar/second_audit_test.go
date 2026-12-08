@@ -177,8 +177,13 @@ func TestCacheRefusesAFileThatDoesNotDecode(t *testing.T) {
 		t.Fatal(err)
 	}
 	ihdr, iend := pngChunk("IHDR", header), pngChunk("IEND", nil)
-	overlong := concat(ihdr, pngChunk("IDAT", pixels), iend)
-	binary.BigEndian.PutUint32(overlong[len(ihdr):], 0xffffffff)
+	// Every case starts with the signature, so each is refused by the rule it
+	// names and not by that first check.
+	signed := func(chunks ...[]byte) []byte {
+		return concat([]byte("\x89PNG\r\n\x1a\n"), concat(chunks...))
+	}
+	overlong := signed(ihdr, pngChunk("IDAT", pixels), iend)
+	binary.BigEndian.PutUint32(overlong[8:], 0xffffffff)
 	type fileCase struct {
 		name string
 		file []byte
@@ -187,15 +192,18 @@ func TestCacheRefusesAFileThatDoesNotDecode(t *testing.T) {
 	split := assemblePNG(header, pixels, 2)
 	cases := []fileCase{
 		{"filter byte 5 on the first row", assemblePNG(header, mustDeflate(t, badFilter), 1), false},
-		{"tEXt before IDAT", concat(ihdr, pngChunk("tEXt", []byte("Comment\x00hi")), pngChunk("IDAT", pixels), iend), false},
-		{"a second zlib stream in IDAT", assemblePNG(header, concat(pixels, secondStream), 1), false},
-		{"bytes after the zlib stream in IDAT", assemblePNG(header, concat(pixels, []byte{0}), 1), false},
-		{"no IDAT", concat(ihdr, iend), false},
+		{"tEXt before IDAT", signed(ihdr, pngChunk("tEXt", []byte("Comment\x00hi")), pngChunk("IDAT", pixels), iend), false},
+		{"a second zlib stream in IDAT", signed(ihdr, pngChunk("IDAT", concat(pixels, secondStream)), iend), false},
+		{"bytes after the zlib stream in IDAT", signed(ihdr, pngChunk("IDAT", concat(pixels, []byte{0})), iend), false},
+		{"no IDAT", signed(ihdr, iend), false},
 		{"a byte after IEND", concat(raw, []byte{0}), false},
 		{"one byte short", assemblePNG(header, mustDeflate(t, plain[:len(plain)-1]), 1), false},
 		{"one byte long", assemblePNG(header, mustDeflate(t, concat(plain, []byte{0})), 1), false},
 		{"chunk length 0xFFFFFFFF", overlong, false},
 		{"1x1 RGB, filter byte 5", assemblePNG(smallHeader, mustDeflate(t, concat([]byte{5}, smallPlain[1:])), 1), false},
+		// An empty IDAT chunk is valid PNG, and a file can end in one.
+		{"an empty IDAT before the data", signed(ihdr, pngChunk("IDAT", nil), pngChunk("IDAT", pixels), iend), true},
+		{"a stream cut short, then an empty IDAT", signed(ihdr, pngChunk("IDAT", pixels[:len(pixels)/2]), pngChunk("IDAT", nil), iend), false},
 		// The same PNG, its IDAT split in two, is served.
 		{"IDAT split in two", split, true},
 	}

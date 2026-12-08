@@ -197,25 +197,35 @@ func inflatesToImage(idat []byte, compressed, rowSize, height int) bool {
 	return source.rest == 0
 }
 
-// idatSource reads the bodies of consecutive IDAT chunks in d as one stream,
-// skipping each chunk's type and CRC. It hands out one byte per Read, so the
-// zlib reader takes the stream byte by byte and rest, the bytes not yet
-// taken, is what follows the stream once the reader has reached its end.
+// idatSource reads the bodies of the consecutive IDAT chunks in d as one
+// stream, skipping each chunk's type and CRC, and its empty chunks. It hands
+// out one byte per Read, so the zlib reader takes the stream byte by byte,
+// and rest, the bytes not yet taken, is what follows the stream once the
+// reader has reached its end.
 type idatSource struct {
 	d    []byte
 	body int // bytes left in the chunk being read
 	rest int
 }
 
+// Read hands out one byte of the current chunk's body, moves on to the next
+// chunk when the body is used up, and reports EOF once no chunk is left. It
+// reads no further than the body it is in: a chunk cut short ends the stream.
 func (s *idatSource) Read(p []byte) (int, error) {
-	if s.body == 0 {
-		if len(s.d) == 0 {
+	for s.body == 0 {
+		if len(s.d) < 12 {
 			return 0, io.EOF
 		}
 		s.body = int(binary.BigEndian.Uint32(s.d))
 		s.d = s.d[8:]
+		if s.body == 0 {
+			s.d = s.d[4:] // an empty chunk: nothing but its CRC
+		}
 	}
-	n := copy(p, s.d[:1])
+	if len(p) == 0 || len(s.d) < s.body+4 {
+		return 0, io.EOF
+	}
+	n := copy(p[:1], s.d)
 	s.d, s.body, s.rest = s.d[n:], s.body-n, s.rest-n
 	if s.body == 0 {
 		s.d = s.d[4:]

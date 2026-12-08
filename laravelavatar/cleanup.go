@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/bowerbird-si/laravel-go-avatar"
 	"go.laravel.com/storage"
@@ -71,41 +70,56 @@ func (s *Store) eachOwnFile(ctx context.Context, disk *storage.Disk, dir string,
 	return nil
 }
 
-// ownFile reports whether p, listed under dir, has a name this package gives
-// a file it writes into dir: in the storage directory
-// <storage name>_<file id>.<ext>, in the export directory
-// <file id>[_<size name>].<ext> and <sanitized name>_sprite.<ext>. Any other
-// file in those directories is not the package's.
+// ownFile reports whether p, listed under dir, is a file this package writes.
+// It lies directly in dir, or in the other of the package's two directories
+// when that lies inside dir, and its name is the one the package gives a file
+// in its own directory: <storage name>_<file id>.<ext> in the storage
+// directory; <file id>[_<size name>].<ext> and <sanitized name>_sprite.<ext>
+// with a raster extension in the export directory, a sprite sheet being a
+// raster. Any other file under dir is not the package's.
 func (s *Store) ownFile(dir, p string) bool {
-	name, ok := strings.CutPrefix(p, dir+"/")
-	if !ok || strings.Contains(name, "/") {
+	storageDir, exportDir := s.svc.settings.directory, s.svc.settings.exportDir
+	relative, ok := strings.CutPrefix(p, dir+"/")
+	if !ok {
 		return false
 	}
-	dot := strings.LastIndexByte(name, '.')
-	if dot < 1 || !knownExtension(name[dot+1:]) {
+	inStorage, inExport := dir == storageDir, dir == exportDir
+	if strings.Contains(relative, "/") {
+		// A file in a subdirectory is the package's only when that is the
+		// other of its directories, nested inside dir.
+		switch {
+		case inStorage && exportDir != dir && strings.HasPrefix(p, exportDir+"/"):
+			inStorage, inExport = false, true
+		case inExport && storageDir != dir && strings.HasPrefix(p, storageDir+"/"):
+			inStorage, inExport = true, false
+		default:
+			return false
+		}
+	}
+	dot := strings.LastIndexByte(relative, '.')
+	if dot < 1 {
 		return false
 	}
-	base := name[:dot]
-	if dir == s.svc.settings.directory && len(base) >= 17 && base[len(base)-17] == '_' &&
-		isFileID(base[len(base)-16:]) && storageNameOK(base[:len(base)-17]) {
-		return true
-	}
-	if dir != s.svc.settings.exportDir {
+	slash := strings.LastIndexByte(relative[:dot], '/')
+	base, ext := relative[slash+1:dot], relative[dot+1:]
+	if !knownExtension(ext) {
 		return false
 	}
-	if isFileID(base) {
+	if inStorage && storageNamed(base) {
 		return true
 	}
-	if id, size, ok := strings.Cut(base, "_"); ok && isFileID(id) && avatar.ValidSizeName(size) {
-		return true
-	}
-	prefix, ok := strings.CutSuffix(base, "_sprite")
-	return ok && sanitizedFilename(prefix)
+	return inExport && exportNamed(base, ext)
 }
 
 // knownExtension reports whether ext is that of a format the package writes.
 func knownExtension(ext string) bool {
 	return ext == "png" || ext == "jpg" || ext == "webp" || ext == "svg"
+}
+
+// storageNamed reports whether base is a storage file's name without its
+// extension: <storage name>_<file id>.
+func storageNamed(base string) bool {
+	return len(base) >= 17 && base[len(base)-17] == '_' && isFileID(base[len(base)-16:]) && storageNameOK(base[:len(base)-17])
 }
 
 // storageNameOK reports whether s is what [storageName] makes of a name: at
@@ -122,6 +136,20 @@ func storageNameOK(s string) bool {
 	return true
 }
 
+// exportNamed reports whether a file called base with the extension ext is
+// one the package exports: <file id>[_<size name>], or <sanitized name>_sprite
+// with a raster extension, since a sprite sheet is a raster.
+func exportNamed(base, ext string) bool {
+	if isFileID(base) {
+		return true
+	}
+	if id, size, ok := strings.Cut(base, "_"); ok && isFileID(id) && avatar.ValidSizeName(size) {
+		return true
+	}
+	prefix, ok := strings.CutSuffix(base, "_sprite")
+	return ok && prefix != "" && ext != "svg" && avatar.SanitizeFilename(prefix) == prefix
+}
+
 // isFileID reports whether s is sixteen lowercase hex characters.
 func isFileID(s string) bool {
 	if len(s) != 16 {
@@ -133,21 +161,6 @@ func isFileID(s string) bool {
 		}
 	}
 	return true
-}
-
-// sanitizedFilename reports whether name is a result of [avatar.SanitizeFilename]
-// for some name: what the package puts before "_sprite".
-func sanitizedFilename(name string) bool {
-	if name == "" || len(name) > 100 || !utf8.ValidString(name) {
-		return false
-	}
-	for _, r := range name {
-		if r < 0x20 || r == 0x7f || strings.ContainsRune(`\/:*?"<>|`, r) {
-			return false
-		}
-	}
-	return !strings.HasPrefix(name, ".") && !strings.Contains(name, "..") && !strings.Contains(name, "__") &&
-		!strings.ContainsAny(name[len(name)-1:], "_. ")
 }
 
 // totalBytes sums the sizes of the storage directory's files, reading the

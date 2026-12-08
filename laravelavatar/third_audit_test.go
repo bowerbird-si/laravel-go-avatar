@@ -287,3 +287,85 @@ func TestBase64CacheKeySeparatesAdjacentFontSizes(t *testing.T) {
 		t.Errorf("%d cache keys for two font sizes, want 2", len(keys))
 	}
 }
+
+func TestNestedExportDirectoryCountsForTheCap(t *testing.T) {
+	// The export directory lies inside the capped one: its files count for the
+	// cap and for Stats.
+	app := newApp(t, nil, laravelavatar.WithMaxBytes(1), laravelavatar.WithSizes(small), laravelavatar.WithExportDirectory("avatars/exports"))
+	ctx := app.Context()
+	items, err := laravelavatar.Storage(ctx).BatchExport(ctx, []string{"Ann Lee"}, avatar.PNGFormat, "small")
+	if !errors.Is(err, avatar.ErrLimitExceeded) || len(items) != 0 {
+		t.Errorf("an export into a directory inside the capped one: %d items, %v; want an error that wraps ErrLimitExceeded", len(items), err)
+	}
+
+	counted := newApp(t, nil, laravelavatar.WithSizes(small), laravelavatar.WithExportDirectory("avatars/exports"))
+	cctx := counted.Context()
+	if _, err := laravelavatar.Storage(cctx).BatchExport(cctx, []string{"Ann Lee"}, avatar.PNGFormat, "small"); err != nil {
+		t.Fatal(err)
+	}
+	if stats, err := laravelavatar.Storage(cctx).Stats(cctx); err != nil || stats.Files != 1 {
+		t.Errorf("Stats counts %d files, want the one in the nested export directory: %v", stats.Files, err)
+	}
+}
+
+func TestEveryFileOfAnOperationAnswersForTheCap(t *testing.T) {
+	// The cap cannot hold one file: each format of an export and each avatar
+	// of a batch is reported as removed, not only the file written last.
+	app := newApp(t, nil, laravelavatar.WithMaxBytes(1), laravelavatar.WithSizes(small))
+	ctx := app.Context()
+	store := laravelavatar.Storage(ctx)
+	out, err := store.ExportAllFormats(ctx, create(ctx, "Jane Doe"))
+	if !errors.Is(err, avatar.ErrLimitExceeded) || len(out) != 0 {
+		t.Errorf("ExportAllFormats over the cap: %d formats, %v; want an error that wraps ErrLimitExceeded and no format", len(out), err)
+	}
+	batch, err := store.BatchCreateAndExport(ctx, []string{"Ann Lee", "Bo Ray"}, avatar.PNGFormat)
+	if !errors.Is(err, avatar.ErrLimitExceeded) || len(batch.Avatars) != 0 {
+		t.Errorf("BatchCreateAndExport over the cap: %d avatars, %v; want an error that wraps ErrLimitExceeded and no avatar", len(batch.Avatars), err)
+	}
+	// Both directories are "avatars" here: the sprite sheet answers too.
+	if _, err := store.CreateSpriteSheet(ctx, "Jane Doe", []avatar.Avatar{create(ctx, "Jane Doe")}, avatar.PNGFormat); !errors.Is(err, avatar.ErrLimitExceeded) {
+		t.Errorf("a sprite sheet over the cap: %v, want an error that wraps ErrLimitExceeded", err)
+	}
+}
+
+func TestResponsiveExportClosesAfterAFailedWrite(t *testing.T) {
+	// Both directories are "avatars" and the cap is one byte. The watermark
+	// fits the first size and not the second: the first file is written, the
+	// second fails, and the cap must still hold for the first.
+	wide := avatar.ResponsiveSize{Name: "wide", Width: 256, Height: 256, FontSize: 96}
+	narrow := avatar.ResponsiveSize{Name: "narrow", Width: 32, Height: 32, FontSize: 12}
+	app := newApp(t, nil, laravelavatar.WithMaxBytes(1), laravelavatar.WithSizes(wide, narrow))
+	ctx := app.Context()
+	store := laravelavatar.Storage(ctx)
+	wm, err := avatar.NewWatermark("2026", avatar.WatermarkFontSize(40))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := store.ExportResponsive(ctx, create(ctx, "Jane Doe"), avatar.PNGFormat, avatar.WithWatermark(wm))
+	if err == nil || len(out) != 0 || !strings.Contains(err.Error(), "removed 1 of the 1") {
+		t.Errorf("the sizes of an export that failed halfway: %d left, %v; want none, and the removal of the first reported", len(out), err)
+	}
+	if stats, _ := store.Stats(ctx); stats.Files != 0 {
+		t.Errorf("the file written before the failure stayed over the cap: %d files", stats.Files)
+	}
+}
+
+func TestCleanupKeepsNamesThePackageCannotWrite(t *testing.T) {
+	// A sprite sheet is a raster, and its name is the sanitized name: an SVG
+	// sprite, or one with a name the sanitizer would change, is not the package's.
+	old := time.Now().Add(-48 * time.Hour)
+	app := newApp(t, nil, laravelavatar.WithMaxAge(24*time.Hour))
+	ctx := app.Context()
+	app.writeFile(t, "avatars/logo_sprite.svg", []byte("x"), old)
+	app.writeFile(t, "avatars/_logo_sprite.png", []byte("x"), old)
+	app.writeFile(t, "avatars/logo_sprite.png", []byte("x"), old)
+	removed, err := laravelavatar.Storage(ctx).CleanupAge(ctx, time.Hour)
+	if err != nil || strings.Join(removed, ",") != "avatars/logo_sprite.png" {
+		t.Errorf("CleanupAge removed %q, %v; want the raster sprite only", removed, err)
+	}
+	for _, p := range []string{"avatars/logo_sprite.svg", "avatars/_logo_sprite.png"} {
+		if exists, _ := storage.From(ctx).Exists(ctx, p); !exists {
+			t.Errorf("%s was removed", p)
+		}
+	}
+}

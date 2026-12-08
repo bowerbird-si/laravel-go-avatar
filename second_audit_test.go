@@ -62,26 +62,28 @@ func TestGlyphBudgetIsAbsolute(t *testing.T) {
 }
 
 // boxFace draws every glyph with the same ink box, one pixel of it, and
-// counts the masks it is asked for.
+// counts the masks it is asked for. With missing set, it reports every glyph
+// as one the font lacks, after giving its bounds.
 type boxFace struct {
-	box   fixed.Rectangle26_6
-	adv   fixed.Int26_6
-	masks int
+	box     fixed.Rectangle26_6
+	adv     fixed.Int26_6
+	missing bool
+	masks   int
 }
 
 func (f *boxFace) GlyphBounds(r rune) (fixed.Rectangle26_6, fixed.Int26_6, bool) {
-	return f.box, f.adv, true
+	return f.box, f.adv, !f.missing
 }
 
 func (f *boxFace) Glyph(dot fixed.Point26_6, r rune) (image.Rectangle, image.Image, image.Point, fixed.Int26_6, bool) {
 	f.masks++
 	x, y := int(dot.X>>6), int(dot.Y>>6)
-	return image.Rectangle{Min: image.Pt(x, y), Max: image.Pt(x+1, y+1)}, image.NewUniform(color.Alpha{A: 255}), image.Point{}, f.adv, true
+	return image.Rectangle{Min: image.Pt(x, y), Max: image.Pt(x+1, y+1)}, image.NewUniform(color.Alpha{A: 255}), image.Point{}, f.adv, !f.missing
 }
 
 func (f *boxFace) Metrics() font.Metrics { return font.Metrics{Height: 1 << 6, Ascent: 1 << 6} }
 
-func (f *boxFace) GlyphAdvance(r rune) (fixed.Int26_6, bool) { return f.adv, true }
+func (f *boxFace) GlyphAdvance(r rune) (fixed.Int26_6, bool) { return f.adv, !f.missing }
 
 func (f *boxFace) Close() error { return nil }
 
@@ -215,6 +217,11 @@ func TestErrorsRepeatNoRefusedValue(t *testing.T) {
 			_, err := Avatar{}.ExportResponsive(t.TempDir(), "base", []ResponsiveSize{{Name: marker + "!", Width: 32}}, PNGFormat)
 			return err
 		},
+		"save path": func() error { return (Avatar{}).Save(filepath.Join(t.TempDir(), marker+".preview")) },
+		"font path": func() error {
+			_, err := LoadFont(filepath.Join(t.TempDir(), marker+".ttf"))
+			return err
+		},
 	}
 	for name, call := range cases {
 		err := call()
@@ -310,12 +317,51 @@ func TestWatermarkPositionKeepsOnlyAKnownPosition(t *testing.T) {
 }
 
 func TestSanitizeFilenameReadsABoundedPrefix(t *testing.T) {
-	name := strings.Repeat("a", 1<<20) + strings.Repeat("_", 1<<20) + "b"
-	if got, want := SanitizeFilename(name), SanitizeFilename(name[:192]); got != want {
+	// The first 192 bytes hold the "a"s, the dots and two "b"s: the dots
+	// collapse into one. The 48 "b"s beyond them would reach the cut at 100
+	// bytes, so a reader of the whole name gives another result.
+	name := strings.Repeat("a", 60) + strings.Repeat(".", 130) + strings.Repeat("b", 50)
+	got, want := SanitizeFilename(name), strings.Repeat("a", 60)+".bb"
+	if SanitizeFilename(name[:192]) != want || got != want {
 		t.Errorf("a long name gives %q, want %q: the result must come from its first bytes", got, want)
 	}
 	if len(SanitizeFilename(name)) > 100 {
 		t.Error("the file name is longer than 100 bytes")
+	}
+}
+
+func TestMissingGlyphsCountForTheTextBudget(t *testing.T) {
+	// A font that lacks every glyph still reports its bounds, and an engine
+	// can size a mask for a missing glyph before it says so.
+	huge := fixed.Rectangle26_6{Min: fixed.Point26_6{X: -30 << 6, Y: -370 << 6}, Max: fixed.Point26_6{X: 370 << 6, Y: 30 << 6}}
+	face := &boxFace{box: huge, adv: 400 << 6, missing: true}
+	err := drawInitials(image.NewNRGBA(image.Rect(0, 0, 16, 16)), face, 300, 16, 16, strings.Repeat("A\n", 10), color.NRGBA{A: 255})
+	if !errors.Is(err, ErrLimitExceeded) || face.masks != 0 {
+		t.Errorf("ten missing glyphs of 160000 pixels on a 16x16 image: err %v, %d masks; want ErrLimitExceeded before any mask", err, face.masks)
+	}
+}
+
+func TestWatermarkWorkIsBoundedInSum(t *testing.T) {
+	// Ink of 100x100 pixels per glyph, half a pixel apart: the glyphs overlap,
+	// so the line fits the image while its ink adds up to more than the budget.
+	budget := rasterBudgetFor(512, 512)
+	line := func(n int) glyphMetrics {
+		return measureLine(&boxFace{box: fixed.Rectangle26_6{Min: fixed.Point26_6{X: -30 << 6, Y: -80 << 6}, Max: fixed.Point26_6{X: 70 << 6, Y: 20 << 6}}, adv: 32}, strings.Repeat("A", n), 200, budget)
+	}
+	if err := watermarkFits(line(400), budget, 512, 512, 25); err != nil {
+		t.Errorf("400 glyphs, %d pixels of ink: %v, want it to fit", line(400).area, err)
+	}
+	if err := watermarkFits(line(500), budget, 512, 512, 25); !errors.Is(err, ErrLimitExceeded) {
+		t.Errorf("500 overlapping glyphs that fit the image: %v, want an error that wraps ErrLimitExceeded", err)
+	}
+}
+
+func TestFormatNamesAreBounded(t *testing.T) {
+	if _, err := ParseFormat(strings.Repeat(" PNG ", 1000)); !errors.Is(err, ErrUnsupportedFormat) {
+		t.Errorf("a long format name: %v, want an error that wraps ErrUnsupportedFormat", err)
+	}
+	if got, err := ParseFormat(" PnG "); err != nil || got != PNGFormat {
+		t.Errorf("a padded format name: %v, %v", got, err)
 	}
 }
 

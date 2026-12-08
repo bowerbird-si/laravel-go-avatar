@@ -5,6 +5,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"image/png"
 	"io"
 	"math"
 	"os"
@@ -54,9 +55,267 @@ func TestGlyphBudgetIsAbsolute(t *testing.T) {
 			t.Errorf("%s: err %v, %d masks drawn, %d bounds read; want ErrLimitExceeded before any mask", name, err, face.masks, face.ink)
 		}
 		// A watermark measures its text with the same function.
-		if m := measureLine(face, "2026", 20); !m.over {
+		if m := measureLine(face, "2026", 20, rasterBudgetFor(100, 100)); !m.over {
 			t.Errorf("%s: a watermark over the budget was not refused", name)
 		}
+	}
+}
+
+// boxFace draws every glyph with the same ink box, one pixel of it, and
+// counts the masks it is asked for.
+type boxFace struct {
+	box   fixed.Rectangle26_6
+	adv   fixed.Int26_6
+	masks int
+}
+
+func (f *boxFace) GlyphBounds(r rune) (fixed.Rectangle26_6, fixed.Int26_6, bool) {
+	return f.box, f.adv, true
+}
+
+func (f *boxFace) Glyph(dot fixed.Point26_6, r rune) (image.Rectangle, image.Image, image.Point, fixed.Int26_6, bool) {
+	f.masks++
+	x, y := int(dot.X>>6), int(dot.Y>>6)
+	return image.Rectangle{Min: image.Pt(x, y), Max: image.Pt(x+1, y+1)}, image.NewUniform(color.Alpha{A: 255}), image.Point{}, f.adv, true
+}
+
+func (f *boxFace) Metrics() font.Metrics { return font.Metrics{Height: 1 << 6, Ascent: 1 << 6} }
+
+func (f *boxFace) GlyphAdvance(r rune) (fixed.Int26_6, bool) { return f.adv, true }
+
+func (f *boxFace) Close() error { return nil }
+
+func (f *boxFace) Kern(r0, r1 rune) fixed.Int26_6 { return 0 }
+
+func TestGlyphAreaIsBoundedByTheCanvas(t *testing.T) {
+	// Ink of 600x600 pixels, within the per-side limit of a 300 pixel font
+	// size, and over what any glyph may cover on a small image.
+	box := fixed.Rectangle26_6{Min: fixed.Point26_6{X: -50 << 6, Y: -550 << 6}, Max: fixed.Point26_6{X: 550 << 6, Y: 50 << 6}}
+	tiny := &boxFace{box: box, adv: 600 << 6}
+	err := drawInitials(image.NewNRGBA(image.Rect(0, 0, 32, 32)), tiny, 300, 32, 32, "A", color.NRGBA{A: 255})
+	if !errors.Is(err, ErrLimitExceeded) || tiny.masks != 0 {
+		t.Errorf("a 360000 pixel glyph on a 32x32 image: err %v, %d masks; want ErrLimitExceeded before any mask", err, tiny.masks)
+	}
+	large := &boxFace{box: box, adv: 600 << 6}
+	if err := drawInitials(image.NewNRGBA(image.Rect(0, 0, 1024, 1024)), large, 300, 1024, 1024, "A", color.NRGBA{A: 255}); err != nil || large.masks == 0 {
+		t.Errorf("the same glyph on a 1024x1024 image: err %v, %d masks; want it drawn", err, large.masks)
+	}
+}
+
+func TestRasterWorkIsBoundedForTheWholeText(t *testing.T) {
+	// Ink of 400x400 pixels per glyph: one glyph fits every budget, and ten of
+	// them together do not fit the smallest.
+	big := func() *boxFace {
+		return &boxFace{box: fixed.Rectangle26_6{Min: fixed.Point26_6{X: -30 << 6, Y: -370 << 6}, Max: fixed.Point26_6{X: 370 << 6, Y: 30 << 6}}, adv: 400 << 6}
+	}
+	text := strings.Repeat("A\n", 10)
+	tiny := big()
+	err := drawInitials(image.NewNRGBA(image.Rect(0, 0, 16, 16)), tiny, 300, 16, 16, text, color.NRGBA{A: 255})
+	if !errors.Is(err, ErrLimitExceeded) || tiny.masks != 0 {
+		t.Errorf("ten glyphs of 160000 pixels on a 16x16 image: err %v, %d masks; want ErrLimitExceeded before any mask", err, tiny.masks)
+	}
+	larger := big()
+	if err := drawInitials(image.NewNRGBA(image.Rect(0, 0, 512, 512)), larger, 300, 512, 512, text, color.NRGBA{A: 255}); err != nil || larger.masks == 0 {
+		t.Errorf("the same text on a 512x512 image: err %v, %d masks; want it drawn", err, larger.masks)
+	}
+}
+
+// inkBox is the bounds of the pixels that differ between two images.
+func inkBox(plain, marked image.Image) image.Rectangle {
+	box := image.Rect(0, 0, 0, 0)
+	b := plain.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			if plain.At(x, y) != marked.At(x, y) {
+				box = box.Union(image.Rect(x, y, x+1, y+1))
+			}
+		}
+	}
+	return box
+}
+
+// TestWatermarkKernedPairStaysInsideItsMargin draws a pair Open Sans Bold
+// kerns, at each corner: the ink must stay inside the margin, which only holds
+// when the text is drawn where it was measured.
+func TestWatermarkKernedPairStaysInsideItsMargin(t *testing.T) {
+	base, err := New(Dimension(160, 160), FontSize(40), Font(DefaultFont()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := base.Image()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, corner := range []Position{TopLeft, TopRight, BottomLeft, BottomRight} {
+		wm, err := NewWatermark("AJ", WatermarkPosition(corner), WatermarkMargin(10), WatermarkFontSize(40))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := base.Encode(PNGFormat, WithWatermark(wm))
+		if err != nil {
+			t.Fatal(err)
+		}
+		marked, err := png.Decode(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		box := inkBox(plain, marked)
+		if box.Empty() || !box.In(image.Rect(10, 10, 150, 150)) {
+			t.Errorf("%s: the ink is %v; want it inside the 10 pixel margin of a 160 pixel image", corner, box)
+		}
+	}
+}
+
+// TestErrorsRepeatNoRefusedValue sends a marked value, with a control byte in
+// it, through every parser a request can reach: no error repeats it.
+func TestErrorsRepeatNoRefusedValue(t *testing.T) {
+	const marker = "M4\x01RKER"
+	base, err := New(Dimension(64, 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wm, err := NewWatermark("x", WatermarkColor(marker))
+	if err != nil {
+		t.Fatal(err)
+	}
+	paint, err := (Avatar{}).With(Background("url(" + marker + ")"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	family, err := (Avatar{}).With(FontFamily(`"` + marker))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]func() error{
+		"named color": func() error { _, err := parseColor(marker); return err },
+		"hex color":   func() error { _, err := parseColor("#" + marker); return err },
+		"rgb channel": func() error { _, err := parseColor("rgb(" + marker + ",0,0)"); return err },
+		"rgb parts":   func() error { _, err := parseColor("rgb(" + marker + ")"); return err },
+		"alpha":       func() error { _, err := parseColor("rgba(1,2,3," + marker + ")"); return err },
+		"hsl hue":     func() error { _, err := parseColor("hsl(" + marker + ",50%,50%)"); return err },
+		"hsl part":    func() error { _, err := parseColor("hsl(0," + marker + ",50%)"); return err },
+		"hsl parts":   func() error { _, err := parseColor("hsl(" + marker + ")"); return err },
+		"raster paint": func() error {
+			a, err := (Avatar{}).With(Background(marker))
+			if err != nil {
+				return err
+			}
+			_, err = a.Image()
+			return err
+		},
+		"watermark color":    func() error { _, err := base.Encode(PNGFormat, WithWatermark(wm)); return err },
+		"shape":              func() error { _, err := New(WithShape(Shape(marker))); return err },
+		"theme":              func() error { _, err := New(Theme("M4RKER")); return err },
+		"theme name":         func() error { _, err := New(Theme(marker)); return err },
+		"theme registration": func() error { _, err := New(AddTheme(marker+"!", Background("#000000"))); return err },
+		"format":             func() error { _, err := ParseFormat(marker); return err },
+		"svg paint":          func() error { return paint.ValidateSafeSVG() },
+		"svg font family":    func() error { return family.ValidateSafeSVG() },
+		"size name": func() error {
+			_, err := Avatar{}.ExportResponsive(t.TempDir(), "base", []ResponsiveSize{{Name: marker + "!", Width: 32}}, PNGFormat)
+			return err
+		},
+	}
+	for name, call := range cases {
+		err := call()
+		if err == nil {
+			t.Errorf("%s: no error", name)
+			continue
+		}
+		if strings.Contains(err.Error(), marker) {
+			t.Errorf("%s: the error repeats the refused value: %q", name, err)
+		}
+	}
+}
+
+func TestCacheKeyUsesTheExactFontSize(t *testing.T) {
+	// Two sizes PHP's rounded formatting cannot tell apart.
+	a, err := New(FontSize(6.591796710526315))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := New(FontSize(6.591796710526316))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if phpFloat(a.FontSize()) != phpFloat(b.FontSize()) {
+		t.Skip("the two sizes format differently on this platform")
+	}
+	if a.CacheKey() == b.CacheKey() {
+		t.Error("two font sizes that render at different scales share a cache key")
+	}
+	same, err := New(FontSize(6.591796710526315))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.CacheKey() != same.CacheKey() {
+		t.Error("one avatar has two cache keys")
+	}
+}
+
+func TestThemeSelectionIsBounded(t *testing.T) {
+	if _, err := New(Theme(make([]string, MaxThemeNames+1)...)); !errors.Is(err, ErrLimitExceeded) {
+		t.Errorf("%d theme names: %v, want an error that wraps ErrLimitExceeded", MaxThemeNames+1, err)
+	}
+	_, err := New(Theme("colorful", "no such theme!"))
+	if !errors.Is(err, ErrUnknownTheme) || strings.Contains(err.Error(), "no such theme") {
+		t.Errorf("a malformed theme name: %v, want ErrUnknownTheme without the name", err)
+	}
+}
+
+func TestGravatarQueryIsBounded(t *testing.T) {
+	a, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := map[string]string{}
+	for i := range MaxGravatarParams + 10 {
+		params[strings.Repeat("p", i+1)] = "v"
+	}
+	if url := a.Gravatar(params); strings.Count(url, "=") != MaxGravatarParams {
+		t.Errorf("%d parameters kept, want %d", strings.Count(url, "="), MaxGravatarParams)
+	}
+	if url := a.Gravatar(map[string]string{"a": strings.Repeat("x", MaxGravatarQueryBytes), "b": "v"}); strings.Contains(url, "?") {
+		t.Error("a parameter over the byte budget was kept")
+	}
+	if url, want := a.Gravatar(map[string]string{"a": "v", "b": strings.Repeat("x", MaxGravatarQueryBytes)}), a.GravatarWithoutSize(map[string]string{"a": "v"}); url != want {
+		t.Errorf("the parameters before an oversized one were not kept: %s", url)
+	}
+}
+
+func TestSaveValidatesBeforeItCreatesAFile(t *testing.T) {
+	wm, err := NewWatermark("x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The directory does not exist: a filesystem error would show that the
+	// file was created before the options were checked.
+	missing := filepath.Join(t.TempDir(), "missing")
+	if err := (Avatar{}).Save(filepath.Join(missing, "a.svg"), WithWatermark(wm)); !errors.Is(err, ErrInvalidOption) {
+		t.Errorf("SVG with a watermark: %v, want an error that wraps ErrInvalidOption", err)
+	}
+	if err := (Avatar{}).Save(filepath.Join(missing, "a.png"), Quality(0)); !errors.Is(err, ErrInvalidOption) {
+		t.Errorf("PNG with quality 0: %v, want an error that wraps ErrInvalidOption", err)
+	}
+}
+
+func TestWatermarkPositionKeepsOnlyAKnownPosition(t *testing.T) {
+	wm, err := NewWatermark("x", WatermarkPosition(Position("a long text that is not a position")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wm.position != BottomRight {
+		t.Errorf("an unknown position is kept as %q; want the default", wm.position)
+	}
+}
+
+func TestSanitizeFilenameReadsABoundedPrefix(t *testing.T) {
+	name := strings.Repeat("a", 1<<20) + strings.Repeat("_", 1<<20) + "b"
+	if got, want := SanitizeFilename(name), SanitizeFilename(name[:192]); got != want {
+		t.Errorf("a long name gives %q, want %q: the result must come from its first bytes", got, want)
+	}
+	if len(SanitizeFilename(name)) > 100 {
+		t.Error("the file name is longer than 100 bytes")
 	}
 }
 

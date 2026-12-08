@@ -9,10 +9,21 @@ import (
 	"strings"
 )
 
+// The Gravatar query is bounded, so a request cannot make the URL as long as
+// it likes.
+const (
+	// MaxGravatarParams is the largest number of query parameters kept.
+	MaxGravatarParams = 32
+	// MaxGravatarQueryBytes is the largest encoded query kept, without its "?".
+	MaxGravatarQueryBytes = 4096
+)
+
 // Gravatar returns the Gravatar URL for the avatar's raw name, matching PHP's
 // Avatar::toGravatar($param). It hashes the ASCII-lowercased, PHP-trimmed name with
 // SHA-256, includes s=<width> unless overridden in params, sorts parameters by key,
-// and RFC 3986 percent-encodes keys and values.
+// and RFC 3986 percent-encodes keys and values. Unlike PHP, the query is bounded:
+// at most [MaxGravatarParams] parameters whose encoded form is at most
+// [MaxGravatarQueryBytes] are kept, in key order, and the rest are left out.
 func (a Avatar) Gravatar(params map[string]string) string {
 	resolved := a.resolved()
 	return buildGravatarURL(resolved.name, resolved.width, true, params)
@@ -44,14 +55,26 @@ func buildGravatarURL(name string, width int, includeSize bool, params map[strin
 
 	if len(attrs) > 0 {
 		keys := slices.Sorted(maps.Keys(attrs))
-		b.WriteByte('?')
-		for i, k := range keys {
-			if i > 0 {
+		budget, kept := MaxGravatarQueryBytes, 0
+		for _, k := range keys {
+			key, value := escapeRFC3986(k), escapeRFC3986(attrs[k])
+			size := len(key) + len(value) + 1
+			if kept > 0 {
+				size++
+			}
+			if kept >= MaxGravatarParams || size > budget {
+				break // the query is bounded, whatever the parameters hold
+			}
+			budget -= size
+			if kept == 0 {
+				b.WriteByte('?')
+			} else {
 				b.WriteByte('&')
 			}
-			b.WriteString(escapeRFC3986(k))
+			b.WriteString(key)
 			b.WriteByte('=')
-			b.WriteString(escapeRFC3986(attrs[k]))
+			b.WriteString(value)
+			kept++
 		}
 	}
 

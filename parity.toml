@@ -43,8 +43,9 @@ tests = [
 [[ability]]
 id = "avatar.create"
 upstream = "Avatar::create"
-status = "covered"
+status = "diverged"
 core = true
+reason = "Create keeps the attributes fixed with With on the avatar it was called on. PHP's create() applies the selected theme again, which replaces every attribute a theme defines, the ones set before it included, and draws new colors. A fresh avatar, and one without fixed attributes, match PHP."
 tests = [
   "conformance_test.go::TestConformanceSelection",
   "public_test.go::TestConformancePublicAPI",
@@ -55,8 +56,9 @@ tests = [
 [[ability]]
 id = "avatar.apply-theme"
 upstream = "Avatar::applyTheme"
-status = "covered"
+status = "diverged"
 core = true
+reason = "ApplyTheme leaves the attributes fixed with With alone, as a theme selected later does. PHP's applyTheme and setTheme replace every attribute a theme defines, including the ones set before: shape, characters, pools, font, font size, dimensions, flags and border, then draw new colors. A theme applied to an avatar without fixed attributes matches PHP."
 tests = [
   "conformance_test.go::TestConformanceSelection",
   "public_test.go::TestConformancePublicAPI",
@@ -487,7 +489,7 @@ id = "avatar.gravatar.params"
 upstream = "Avatar::toGravatar (query parameters)"
 status = "diverged"
 core = true
-reason = "Query keys and values are percent-encoded (RFC 3986). PHP concatenates them raw, so a value with & or = can add or replace parameters. The standard Gravatar parameters give the same URL."
+reason = "Query keys and values are percent-encoded (RFC 3986). PHP concatenates them raw, so a value with & or = can add or replace parameters. The standard Gravatar parameters give the same URL. The query is bounded: at most 32 parameters within 4096 bytes are kept, in key order, where PHP keeps all of them."
 tests = [
   "conformance_test.go::TestConformanceGravatar",
   "testdata/conformance/gravatar.json#gravatar-param-sorted-keys",
@@ -637,7 +639,7 @@ id = "avatar.hd.cached-url"
 upstream = "HDAvatarResponse::getCachedUrl"
 status = "diverged"
 core = false
-reason = "getCachedUrl returns the same stable path and reuses an existing file. When the file is missing it is written here; PHP's writer throws an Error under Intervention Image 4. The file is <file id>_<size>.<ext>, where PHP's holds a timestamp. On a disk without public URLs CachedURL is an error and CachedKey gives the path; the request is checked before an existing file answers it."
+reason = "getCachedUrl returns the same stable path and reuses an existing file: <file id>_<size>.<ext>, where PHP's is <content hash>_<size>.<ext>, both without a timestamp. When the file is missing it is written here; PHP's writer throws an Error under Intervention Image 4. A stored SVG is read back and must hold the avatar's own markup before it answers. On a disk without public URLs CachedURL is an error and CachedKey gives the path; the request is checked before an existing file answers it."
 tests = [
   "laravelavatar/laravelavatar_test.go::TestStoreCachedKeyReusesItsFile",
   "laravelavatar/audit_regression_test.go::TestStoredVariantsAreStoredApart",
@@ -672,7 +674,7 @@ tests = [
 id = "avatar.hd.cleanup-stats"
 upstream = "HDAvatarResponse::cleanup and getStorageStats"
 status = "diverged"
-reason = "CleanupAge removes the export directory's old files as PHP's cleanup does. PHP's getStorageStats then measures that export directory and reports the average file size; Stats measures the storage directory, the one the cap holds, without an average."
+reason = "CleanupAge removes the export directory's old files as PHP's cleanup does, but a max age of zero or less removes nothing, where PHP's cleanup(0) uses now as the cutoff and removes every file. Both only see files with a name the package gives its own files. PHP's getStorageStats then measures that export directory and reports the average file size; Stats measures the storage directory, the one the cap holds, without an average."
 core = false
 tests = [
   "laravelavatar/laravelavatar_test.go::TestStoreCleanupAgeAndStats",
@@ -750,7 +752,7 @@ tests = [
 id = "avatar.storage.cached-url"
 upstream = "StorageOptimization::getCachedOrGenerate"
 status = "diverged"
-reason = "getCachedOrGenerate stores the avatar and caches where for the URL lifetime, and a location whose file is gone makes it store again. PHP caches a URL; Go caches the exact object key, and accepts it only when it is the path the request itself would store."
+reason = "getCachedOrGenerate stores the avatar and caches where for the URL lifetime, and a location whose file is gone makes it store again. PHP caches a URL and accepts any nonempty cached string; Go caches the exact object key, and accepts it only when it is the path the request itself would store, whose file exists and, for SVG, holds the avatar's own markup."
 core = false
 tests = [
   "laravelavatar/laravelavatar_test.go::TestStoreCachedOrStoreRegeneratesADeletedFile",
@@ -762,7 +764,7 @@ id = "avatar.storage.cleanup"
 upstream = "StorageOptimization::performCleanup, getStorageStatistics, getStorageMetrics"
 status = "diverged"
 core = false
-reason = "performCleanup and getStorageStatistics match PHP in their steps: old files, the largest files down to 80% of the cap, then duplicates, of which the oldest stays and, of equal times, the first in path order. A max age of zero removes nothing where PHP keeps its default; files over 8 MiB are never compared; getStorageMetrics has no counterpart, because Stats measures the directory live on every call and nothing is cached under avatar_storage_metrics."
+reason = "performCleanup and getStorageStatistics match PHP in their steps: old files, the largest files down to 80% of the cap, then duplicates, of which the oldest stays; of two with one modification time Go keeps the first in path order, where PHP keeps the later one. A max age of zero removes nothing, where PHP's setMaxFileAge(0) uses now as the cutoff and removes every file. Only files with a name the package gives its own files are seen. Files over 8 MiB are never compared; getStorageMetrics has no counterpart, because Stats measures the directory live on every call and nothing is cached under avatar_storage_metrics."
 tests = [
   "laravelavatar/laravelavatar_test.go::TestStoreCleanupOldQuotaAndDuplicates",
   "laravelavatar/laravelavatar_test.go::TestStoreUnlimitedQuota",
@@ -776,7 +778,7 @@ id = "avatar.hd.orchestration"
 upstream = "HDAvatar::createAndExport, batchCreateAndExport, exportAllFormats, getAvatarInfo, optimizeStorage, apiResponse, healthCheck"
 status = "diverged"
 core = false
-reason = "createAndExport, batchCreateAndExport, exportAllFormats, getAvatarInfo, optimizeStorage and healthCheck run. Go stores a repeated name once and accepts an empty batch; PHP counts every entry and divides by zero on an empty batch. PHP's createAndExport builds each responsive variant from a suffixed name, with that name's colors, and stores it with the optimized files; Go resizes the same avatar into the export directory. exportAllFormats returns one Stored per format; PHP returns a URL and a cached URL. apiResponse returns its payload; under Intervention Image 4, PHP's throws an Error, because Image::toPng() no longer exists."
+reason = "createAndExport, batchCreateAndExport, exportAllFormats, getAvatarInfo, optimizeStorage and healthCheck run. Go stores a repeated name once and accepts an empty batch; PHP counts every entry and divides by zero on an empty batch, and its batchStoreOptimized stores a repeated name again and writes batch metrics to the cache, which Go does not. PHP's createAndExport builds each responsive variant from a suffixed name, with that name's colors, and stores it with the optimized files; Go resizes the same avatar into the export directory. exportAllFormats returns one Stored per format; PHP returns a URL and a cached URL. apiResponse returns its payload; under Intervention Image 4, PHP's throws an Error, because Image::toPng() no longer exists."
 tests = [
   "laravelavatar/laravelavatar_test.go::TestStoreHDWorkflows",
   "laravelavatar/laravelavatar_test.go::TestStoreInfoAndHealth",

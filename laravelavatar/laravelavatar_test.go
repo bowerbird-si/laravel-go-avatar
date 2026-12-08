@@ -576,15 +576,15 @@ func TestStoreCleanupAgeAndStats(t *testing.T) {
 	app := newApp(t, nil)
 	ctx := app.Context()
 	store := laravelavatar.Storage(ctx)
-	app.writeFile(t, "avatars/old.png", make([]byte, 2048), now.Add(-40*24*time.Hour))
-	app.writeFile(t, "avatars/new.png", make([]byte, 1024), now.Add(-2*24*time.Hour))
+	app.writeFile(t, "avatars/old_0123456789abcdef.png", make([]byte, 2048), now.Add(-40*24*time.Hour))
+	app.writeFile(t, "avatars/new_0123456789abcdef.png", make([]byte, 1024), now.Add(-2*24*time.Hour))
 
 	before, err := store.Stats(ctx)
 	if err != nil || before.Files != 2 || before.Bytes != 3072 {
 		t.Fatalf("stats before: %+v %v", before, err)
 	}
 	cleaned, err := store.CleanupAge(ctx, 30*24*time.Hour)
-	if err != nil || len(cleaned) != 1 || cleaned[0] != "avatars/old.png" {
+	if err != nil || len(cleaned) != 1 || cleaned[0] != "avatars/old_0123456789abcdef.png" {
 		t.Fatalf("CleanupAge removed %q, %v", cleaned, err)
 	}
 	after, err := store.Stats(ctx)
@@ -601,23 +601,23 @@ func TestStoreCleanupOldQuotaAndDuplicates(t *testing.T) {
 	disk := storage.From(ctx)
 	now := time.Now()
 	day := 24 * time.Hour
-	app.writeFile(t, "avatars/old.png", []byte("old-content"), now.Add(-20*day))
-	app.writeFile(t, "avatars/dup_older.png", []byte("same-bytes"), now.Add(-5*day))
-	app.writeFile(t, "avatars/dup_newer.png", []byte("same-bytes"), now.Add(-1*day))
-	app.writeFile(t, "avatars/huge.png", bytes(700*1024, 'H'), now.Add(-2*day))
-	app.writeFile(t, "avatars/medium.png", bytes(500*1024, 'M'), now.Add(-2*day))
+	app.writeFile(t, "avatars/old_0123456789abcdef.png", []byte("old-content"), now.Add(-20*day))
+	app.writeFile(t, "avatars/dup_older_1111111111111111.png", []byte("same-bytes"), now.Add(-5*day))
+	app.writeFile(t, "avatars/dup_newer_2222222222222222.png", []byte("same-bytes"), now.Add(-1*day))
+	app.writeFile(t, "avatars/huge_3333333333333333.png", bytes(700*1024, 'H'), now.Add(-2*day))
+	app.writeFile(t, "avatars/medium_4444444444444444.png", bytes(500*1024, 'M'), now.Add(-2*day))
 
 	report, err := store.Cleanup(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(report.Old, ",") != "avatars/old.png" {
+	if strings.Join(report.Old, ",") != "avatars/old_0123456789abcdef.png" {
 		t.Errorf("old files: %q", report.Old)
 	}
-	if strings.Join(report.OverQuota, ",") != "avatars/huge.png" {
+	if strings.Join(report.OverQuota, ",") != "avatars/huge_3333333333333333.png" {
 		t.Errorf("over quota: %q", report.OverQuota)
 	}
-	if strings.Join(report.Duplicates, ",") != "avatars/dup_newer.png" {
+	if strings.Join(report.Duplicates, ",") != "avatars/dup_newer_2222222222222222.png" {
 		t.Errorf("duplicates: %q", report.Duplicates)
 	}
 	var remaining []string
@@ -627,7 +627,7 @@ func TestStoreCleanupOldQuotaAndDuplicates(t *testing.T) {
 		}
 		remaining = append(remaining, p)
 	}
-	if strings.Join(remaining, ",") != "avatars/dup_older.png,avatars/medium.png" {
+	if strings.Join(remaining, ",") != "avatars/dup_older_1111111111111111.png,avatars/medium_4444444444444444.png" {
 		t.Errorf("remaining %q", remaining)
 	}
 }
@@ -646,10 +646,10 @@ func TestStoreUnlimitedQuota(t *testing.T) {
 	ctx := app.Context()
 	store := laravelavatar.Storage(ctx)
 	disk := storage.From(ctx)
-	if err := disk.Put(ctx, "avatars/a.png", bytes(4096, 'a')); err != nil {
+	if err := disk.Put(ctx, "avatars/a_1111111111111111.png", bytes(4096, 'a')); err != nil {
 		t.Fatal(err)
 	}
-	if err := disk.Put(ctx, "avatars/b.png", bytes(4096, 'b')); err != nil {
+	if err := disk.Put(ctx, "avatars/b_2222222222222222.png", bytes(4096, 'b')); err != nil {
 		t.Fatal(err)
 	}
 	report, err := store.Cleanup(ctx)
@@ -753,8 +753,8 @@ func TestStoreOptimize(t *testing.T) {
 	ctx := app.Context()
 	store := laravelavatar.Storage(ctx)
 	now := time.Now()
-	app.writeFile(t, "avatars/old.png", []byte("old"), now.Add(-48*time.Hour))
-	app.writeFile(t, "avatars/kept.png", []byte("kept"), now)
+	app.writeFile(t, "avatars/old_0123456789abcdef.png", []byte("old"), now.Add(-48*time.Hour))
+	app.writeFile(t, "avatars/kept_1111111111111111.png", []byte("kept"), now)
 
 	report, err := store.Optimize(ctx)
 	if err != nil {

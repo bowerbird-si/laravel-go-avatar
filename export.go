@@ -18,11 +18,13 @@ import (
 // ImageExport::sanitizeFilename does (replace / \ : * ? " < > | with "_",
 // collapse runs of "_" and trim them, cut at 100 bytes) and, for safety, also
 // replaces control bytes and invalid UTF-8 with "_", removes ".." and leading
-// dots. An empty result becomes "avatar".
+// dots. An empty result becomes "avatar". It reads at most the first 192 bytes
+// of the name: the result is at most 100 bytes, and nothing beyond them can
+// change it.
 func SanitizeFilename(name string) string {
 	var b strings.Builder
-	b.Grow(min(len(name), 128))
-	for i := 0; i < len(name); {
+	b.Grow(min(len(name), 192))
+	for i := 0; i < len(name) && i < 192; {
 		r, size := utf8.DecodeRuneInString(name[i:])
 		switch {
 		case r == utf8.RuneError && size <= 1, r < 0x20 || r == 0x7f, r == '\\', r == '/', r == ':', r == '*', r == '?', r == '"', r == '<', r == '>', r == '|':
@@ -101,9 +103,9 @@ func (a Avatar) ExportResponsive(dir, base string, sizes []ResponsiveSize, forma
 		return nil, fmt.Errorf("%w: %d sizes, the limit is %d", ErrLimitExceeded, len(sizes), MaxBatchSize)
 	}
 	plan := make([]exportPlan, 0, len(sizes))
-	for _, size := range sizes {
+	for i, size := range sizes {
 		if !validSizeName(size.Name) {
-			return nil, fmt.Errorf("%w: size name %q must be 1..64 letters, digits, '-' or '_'", ErrInvalidOption, size.Name)
+			return nil, fmt.Errorf("%w: size %d has a name that is not 1..64 letters, digits, '-' or '_'; give each size by its configured name", ErrInvalidOption, i+1)
 		}
 		resized, err := a.Resize(size)
 		if err != nil {

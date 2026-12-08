@@ -86,9 +86,9 @@ func ResponseFor(ctx context.Context, a avatar.Avatar, format avatar.Format, opt
 // NotModified answers a conditional request the way a Laravel application
 // does with Symfony's Response::isNotModified. For a GET or HEAD request whose
 // If-None-Match lists the response's ETag (weak comparison, or "*"), it returns
-// a 304 with that ETag and no body. Without If-None-Match, an If-Modified-Since
-// at or after Last-Modified does the same. Otherwise it returns the full
-// response.
+// a 304 with that ETag and no body. Without an If-None-Match field, an
+// If-Modified-Since at or after Last-Modified does the same. Otherwise it
+// returns the full response.
 func NotModified(r *web.Request, a avatar.Avatar, format avatar.Format, opts ...ResponseOption) (*web.Response, error) {
 	res, err := response(r.Context(), a, format, opts)
 	if err != nil {
@@ -97,10 +97,11 @@ func NotModified(r *web.Request, a avatar.Avatar, format avatar.Format, opts ...
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return res, nil
 	}
-	ifNoneMatch := strings.TrimSpace(strings.Join(r.Header.Values("If-None-Match"), ","))
 	notModified := false
-	if ifNoneMatch != "" {
-		notModified = etagMatches(ifNoneMatch, res.Header.Get("ETag"))
+	if values := r.Header.Values("If-None-Match"); len(values) > 0 {
+		// RFC 9110 section 13.1.3: If-Modified-Since is ignored whenever
+		// If-None-Match is present, even when it has no content.
+		notModified = etagMatches(values, res.Header.Get("ETag"))
 	} else if since := strings.Join(r.Header.Values("If-Modified-Since"), ","); since != "" {
 		if modifiedAt, err := http.ParseTime(since); err == nil {
 			if lastModified, err := http.ParseTime(res.Header.Get("Last-Modified")); err == nil {
@@ -166,30 +167,58 @@ func newResponse(now, lastModified time.Time, set responseSettings, format avata
 	return &web.Response{Status: http.StatusOK, Header: header, Body: body}
 }
 
-// etagMatches reports whether an If-None-Match header lists etag. The
+// Limits on the If-None-Match field: more lines or bytes make it not match.
+const (
+	maxETagLines = 16
+	maxETagBytes = 4096
+)
+
+// etagMatches reports whether the If-None-Match field lines list etag. The
 // comparison is weak, as RFC 9110 defines it: a "W/" prefix is ignored on
-// either side. The header is read as a list of entity tags, each a quoted
-// string in which a comma is just a character; "*" matches only when it
-// stands alone.
-func etagMatches(header, etag string) bool {
-	strong := func(tag string) string { return strings.TrimPrefix(tag, "W/") }
-	for rest := strings.TrimSpace(header); rest != ""; {
-		if rest == "*" {
-			return true
-		}
-		quoted := strong(rest)
-		if len(quoted) == 0 || quoted[0] != '"' {
-			return false
-		}
-		end := strings.IndexByte(quoted[1:], '"')
-		if end < 0 {
-			return false
-		}
-		tag := quoted[:end+2]
-		if tag == strong(etag) {
-			return true
-		}
-		rest = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(quoted[end+2:]), ","))
+// either side. A lone "*" matches everything. Otherwise every line must be a
+// well formed list of quoted tags separated by commas; empty elements are
+// skipped, and a tag is refused when the rest of the field is malformed.
+func etagMatches(lines []string, etag string) bool {
+	size := 0
+	for _, line := range lines {
+		size += len(line)
 	}
-	return false
+	if len(lines) > maxETagLines || size > maxETagBytes {
+		return false
+	}
+	if len(lines) == 1 && strings.TrimSpace(lines[0]) == "*" {
+		return true
+	}
+	want := strings.TrimPrefix(etag, "W/")
+	matched := false
+	for _, line := range lines {
+		rest := line
+		for {
+			// Commas and whitespace before a tag are skipped: empty elements
+			// and a line break both take the place of a separator.
+			rest = strings.TrimLeft(rest, " \t,")
+			if rest == "" {
+				break
+			}
+			quoted := strings.TrimPrefix(rest, "W/")
+			if len(quoted) < 3 || quoted[0] != '"' {
+				return false
+			}
+			end := strings.IndexByte(quoted[1:], '"')
+			if end < 1 {
+				return false
+			}
+			if quoted[:end+2] == want {
+				matched = true
+			}
+			rest = strings.TrimLeft(quoted[end+2:], " \t")
+			if rest == "" {
+				break
+			}
+			if rest[0] != ',' {
+				return false
+			}
+		}
+	}
+	return matched
 }

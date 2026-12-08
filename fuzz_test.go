@@ -128,6 +128,9 @@ func FuzzParseColor(f *testing.F) {
 			}
 			return
 		}
+		if len(raw) > MaxColorBytes {
+			return // longer than any option accepts: the options bound a color before it is parsed
+		}
 		a, err := New(Dimension(8, 8), FontSize(4), Backgrounds(raw), Foregrounds(raw))
 		if err != nil {
 			t.Fatalf("color %q parses but is refused: %v", raw, err)

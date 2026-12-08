@@ -157,12 +157,13 @@ func (s *settings) validateSizes() error {
 		return fmt.Errorf("%w: %d responsive sizes, the limit is %d", avatar.ErrLimitExceeded, len(s.sizes), avatar.MaxBatchSize)
 	}
 	names := map[string]bool{}
-	for _, size := range s.sizes {
+	for i, size := range s.sizes {
+		// A size name can come from a request, so it is not repeated in an error.
 		if !avatar.ValidSizeName(size.Name) {
-			return fmt.Errorf("%w: responsive size name %q must be 1..64 letters, digits, '-' or '_'", avatar.ErrInvalidOption, size.Name)
+			return fmt.Errorf("%w: responsive size %d has a name that is not 1..64 letters, digits, '-' or '_'", avatar.ErrInvalidOption, i+1)
 		}
 		if names[size.Name] {
-			return fmt.Errorf("%w: responsive size %q is named twice", avatar.ErrInvalidOption, size.Name)
+			return fmt.Errorf("%w: responsive size %d is named like an earlier one", avatar.ErrInvalidOption, i+1)
 		}
 		names[size.Name] = true
 		// The size as it applies: a zero height is the width, and a zero font

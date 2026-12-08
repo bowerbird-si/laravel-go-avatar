@@ -49,7 +49,7 @@ func ParseFormat(name string) (Format, error) {
 	case "svg":
 		return SVGFormat, nil
 	default:
-		return 0, fmt.Errorf("%w: %q (supported formats: png, jpg, jpeg, webp, svg)", ErrUnsupportedFormat, name)
+		return 0, fmt.Errorf("%w: unknown format; expected png, jpg, jpeg, webp or svg", ErrUnsupportedFormat)
 	}
 }
 
@@ -159,9 +159,12 @@ func applyEncodeOptions(opts []EncodeOption) (encodeSettings, error) {
 	return s, nil
 }
 
-// EncodeFingerprint identifies encode options: two option lists that change
-// the output in the same way have the same fingerprint, and only those. Caches
-// keyed by rendered bytes include it.
+// EncodeFingerprint identifies encode options by their settings: two option
+// lists with the same settings have the same fingerprint, whatever their order
+// and however they were built. A watermark's fields are hashed with their
+// length and the exact float bits. The fingerprint does not stand for the
+// bytes: two settings can render the same bytes and still differ, as two JPEG
+// qualities do for a PNG. Caches keyed by rendered bytes include it.
 func EncodeFingerprint(opts ...EncodeOption) (string, error) {
 	set, err := applyEncodeOptions(opts)
 	if err != nil {
@@ -218,14 +221,10 @@ func (a Avatar) EncodeTo(w io.Writer, format Format, opts ...EncodeOption) error
 	if !format.valid() {
 		return fmt.Errorf("%w: %d", ErrUnsupportedFormat, format)
 	}
+	if err := checkEncode(format, opts); err != nil {
+		return err
+	}
 	if format == SVGFormat {
-		set, err := applyEncodeOptions(opts)
-		if err != nil {
-			return err
-		}
-		if set.hasWatermark {
-			return fmt.Errorf("%w: watermarks apply to raster formats only", ErrInvalidOption)
-		}
 		svg, err := a.SafeSVG()
 		if err != nil {
 			return err
@@ -237,6 +236,20 @@ func (a Avatar) EncodeTo(w io.Writer, format Format, opts ...EncodeOption) error
 		return err
 	}
 	return encodeRaster(w, img, format, set)
+}
+
+// checkEncode validates the options and their combination with the format: a
+// watermark applies to raster formats only. It runs before anything is
+// rendered or written.
+func checkEncode(format Format, opts []EncodeOption) error {
+	set, err := applyEncodeOptions(opts)
+	if err != nil {
+		return err
+	}
+	if format == SVGFormat && set.hasWatermark {
+		return fmt.Errorf("%w: watermarks apply to raster formats only", ErrInvalidOption)
+	}
+	return nil
 }
 
 func encodeRaster(w io.Writer, img image.Image, format Format, set encodeSettings) error {
@@ -355,8 +368,8 @@ func (a Avatar) Save(path string, opts ...EncodeOption) error {
 	if err != nil {
 		return fmt.Errorf("%w: cannot read the format from %q", err, path)
 	}
-	// An invalid option fails before anything is created.
-	if _, err := applyEncodeOptions(opts); err != nil {
+	// An invalid option, or a watermark with SVG, fails before anything is created.
+	if err := checkEncode(format, opts); err != nil {
 		return err
 	}
 	dir := filepath.Dir(path)
@@ -374,10 +387,12 @@ func (a Avatar) Save(path string, opts ...EncodeOption) error {
 		tmp.Close()
 		return fmt.Errorf("avatar: %w", err)
 	}
-	if err := tmp.Close(); err != nil {
+	// The mode is set through the open file, not by a second lookup of its name.
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
 		return fmt.Errorf("avatar: %w", err)
 	}
-	if err := os.Chmod(tmpName, 0o644); err != nil {
+	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("avatar: %w", err)
 	}
 	if err := os.Rename(tmpName, path); err != nil {

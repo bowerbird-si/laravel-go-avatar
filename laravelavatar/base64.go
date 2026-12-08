@@ -100,39 +100,40 @@ func validPNGDataURI(s string) bool {
 }
 
 // intactPNG reports whether raw is a complete PNG file of the kind Base64
-// writes, and one that decodes: the signature; chunks that are each well
-// formed with their CRC, an IHDR of 13 bytes first, a size the renderer can
-// produce, 8-bit RGB or RGBA without interlacing, then image data and nothing
-// it but IEND, which is last; and a zlib stream that inflates to exactly the
-// bytes the image needs. The inflate is bounded by that size, so a crafted
-// entry cannot make it run long or allocate much.
+// writes, and one that decodes: the signature; then IHDR of 13 bytes, one or
+// more IDAT and IEND, in that order, each well formed with its CRC and no
+// other chunk and no byte after IEND; a size the renderer can produce, 8-bit
+// RGB or RGBA without interlacing; and one zlib stream over the IDAT bodies
+// that inflates to exactly the bytes the image needs, each row behind a
+// filter byte of 0 to 4, with no compressed byte after it. The inflate reads
+// one row at a time and stops at that size, so a crafted entry cannot make
+// it run long or allocate much.
 func intactPNG(raw []byte) bool {
 	if !bytes.HasPrefix(raw, pngSignature) {
 		return false
 	}
 	d := raw[len(pngSignature):]
-	var idat [][]byte
-	var rawSize int64
-	ended := false
-	for len(d) > 0 {
-		if len(d) < 12 {
-			return false // a chunk cut short, or no IEND
-		}
-		length := int(binary.BigEndian.Uint32(d))
-		if length > len(d)-12 {
-			return false
+	var header bool
+	var idat []byte // from the first IDAT chunk up to IEND
+	var compressed, rowSize, height int
+	for len(d) >= 12 {
+		// The length is compared unsigned before any of it becomes an int,
+		// so a value above the address space is refused, not wrapped.
+		length := binary.BigEndian.Uint32(d)
+		if uint64(length) > uint64(len(d)-12) {
+			return false // a chunk cut short
 		}
 		body := d[8 : 8+length]
 		if crc32.ChecksumIEEE(d[4:8+length]) != binary.BigEndian.Uint32(d[8+length:]) {
 			return false
 		}
-		switch kind := string(d[4:8]); kind {
+		switch string(d[4:8]) {
 		case "IHDR":
-			if length != 13 || len(d) != len(raw)-len(pngSignature) || idat != nil {
+			if header || length != 13 {
 				return false // not first, or repeated
 			}
-			width, height := int(binary.BigEndian.Uint32(body[0:4])), int(binary.BigEndian.Uint32(body[4:8]))
-			if width < 1 || height < 1 || width > avatar.MaxDimension || height > avatar.MaxDimension || uint64(width)*uint64(height) > avatar.MaxPixels {
+			width, h := int(binary.BigEndian.Uint32(body[0:4])), int(binary.BigEndian.Uint32(body[4:8]))
+			if width < 1 || h < 1 || width > avatar.MaxDimension || h > avatar.MaxDimension || uint64(width)*uint64(h) > avatar.MaxPixels {
 				return false
 			}
 			channels := 0
@@ -145,37 +146,79 @@ func intactPNG(raw []byte) bool {
 			if body[8] != 8 || channels == 0 || body[10] != 0 || body[11] != 0 || body[12] != 0 {
 				return false // 8-bit samples, deflate, no filter method, no interlacing
 			}
-			rawSize = int64(height) * (1 + int64(width)*int64(channels))
+			header, height, rowSize = true, h, 1+width*channels
 		case "IDAT":
-			if rawSize == 0 {
+			if !header {
 				return false // before IHDR
 			}
-			idat = append(idat, body)
+			if idat == nil {
+				idat = d
+			}
+			compressed += int(length)
 		case "IEND":
-			if length != 0 || len(d) != 12 || len(idat) == 0 {
+			if length != 0 || len(d) != 12 || idat == nil {
 				return false // not last, or no image data
 			}
-			ended = true
+			return inflatesToImage(idat[:len(idat)-len(d)], compressed, rowSize, height)
 		default:
-			if idat != nil || rawSize == 0 {
-				return false // between the image data, or before IHDR
-			}
-		}
-		if ended {
-			break
+			return false // a chunk the encoder never writes
 		}
 		d = d[12+length:]
 	}
-	if !ended {
-		return false
-	}
-	reader, err := zlib.NewReader(bytes.NewReader(bytes.Join(idat, nil)))
+	return false // no IEND
+}
+
+// inflatesToImage reports whether the IDAT chunks in idat hold exactly one
+// zlib stream that inflates to height rows of rowSize bytes, each starting
+// with a filter byte of 0 to 4, and nothing after it. compressed is the
+// total size of the IDAT bodies.
+func inflatesToImage(idat []byte, compressed, rowSize, height int) bool {
+	source := &idatSource{d: idat, rest: compressed}
+	reader, err := zlib.NewReader(source)
 	if err != nil {
 		return false
 	}
 	defer reader.Close()
-	// The limit stops a stream with more data than the image holds; a stream
-	// with less ends early, and its checksum is only checked at its end.
-	n, err := io.Copy(io.Discard, io.LimitReader(reader, rawSize+1))
-	return err == nil && n == rawSize
+	rows := io.LimitReader(reader, int64(rowSize)*int64(height))
+	row := make([]byte, rowSize)
+	for range height {
+		if _, err := io.ReadFull(rows, row); err != nil || row[0] > 4 {
+			return false // a row cut short, or an unknown filter
+		}
+	}
+	// The image is read. The stream itself must end here, read from the zlib
+	// reader and not through the limit, which would answer EOF on its own:
+	// only this end proves the checksum, and a stream with more data gives a
+	// byte here.
+	var extra [1]byte
+	if n, err := reader.Read(extra[:]); n != 0 || err != io.EOF {
+		return false
+	}
+	return source.rest == 0
+}
+
+// idatSource reads the bodies of consecutive IDAT chunks in d as one stream,
+// skipping each chunk's type and CRC. It hands out one byte per Read, so the
+// zlib reader takes the stream byte by byte and rest, the bytes not yet
+// taken, is what follows the stream once the reader has reached its end.
+type idatSource struct {
+	d    []byte
+	body int // bytes left in the chunk being read
+	rest int
+}
+
+func (s *idatSource) Read(p []byte) (int, error) {
+	if s.body == 0 {
+		if len(s.d) == 0 {
+			return 0, io.EOF
+		}
+		s.body = int(binary.BigEndian.Uint32(s.d))
+		s.d = s.d[8:]
+	}
+	n := copy(p, s.d[:1])
+	s.d, s.body, s.rest = s.d[n:], s.body-n, s.rest-n
+	if s.body == 0 {
+		s.d = s.d[4:]
+	}
+	return n, nil
 }

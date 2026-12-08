@@ -7,9 +7,6 @@ import (
 	"image"
 	"image/png"
 	"math"
-
-	"golang.org/x/image/font"
-	"golang.org/x/image/math/fixed"
 )
 
 // Position is where a watermark sits on the avatar. The zero value is BottomRight.
@@ -61,10 +58,22 @@ func NewWatermark(text string, opts ...WatermarkOption) (Watermark, error) {
 	return w, nil
 }
 
-// WatermarkPosition places the watermark. An unknown position means bottom-right,
-// as in PHP.
+// WatermarkPosition places the watermark. Any other position means bottom-right,
+// as in PHP; only that is kept, so the text of an unknown one is not retained.
 func WatermarkPosition(p Position) WatermarkOption {
-	return func(w *Watermark) error { w.position = p; return nil }
+	return func(w *Watermark) error {
+		w.position = knownPosition(p)
+		return nil
+	}
+}
+
+// knownPosition is p when it names a position, and BottomRight otherwise.
+func knownPosition(p Position) Position {
+	switch p {
+	case TopLeft, TopRight, BottomLeft, BottomRight, Center:
+		return p
+	}
+	return BottomRight
 }
 
 // WatermarkOpacity sets the opacity, above 0 and at most 1. PHP's `opacity`
@@ -162,40 +171,39 @@ func drawWatermark(img *image.NRGBA, wm Watermark, st *state) (err error) {
 	if err != nil {
 		return fmt.Errorf("avatar: watermark: %w", err)
 	}
-	m := measureLine(face, wm.text, fontSize)
+	m := measureLine(face, wm.text, fontSize, rasterBudgetFor(st.width, st.height))
 	if m.over {
 		return fmt.Errorf("%w: a glyph of the watermark is larger than the raster budget", ErrLimitExceeded)
 	}
-	if m.maxX <= m.minX && m.maxY <= m.minY {
+	if !m.ink {
 		return nil // nothing to draw, as for blank text
 	}
 	// The text has to fit between the margins, measured as the font engine
 	// measures the ink itself: an image too small for it is an error, not a
 	// clipped watermark.
-	inkW, inkH := int(math.Ceil(float64(m.maxX-m.minX)/64)), int(math.Ceil(float64(m.maxY-m.minY)/64))
-	if inkW > st.width-2*margin || inkH > st.height-2*margin {
+	inkW, inkH := m.maxX-m.minX, m.maxY-m.minY
+	if inkW > int64(st.width-2*margin)*64 || inkH > int64(st.height-2*margin)*64 {
 		return fmt.Errorf("%w: a watermark of %dx%d pixels does not fit a %dx%d image inside a %d pixel margin",
-			ErrLimitExceeded, inkW, inkH, st.width, st.height, margin)
+			ErrLimitExceeded, (inkW+63)/64, (inkH+63)/64, st.width, st.height, margin)
 	}
 
-	// The baseline origin that puts the ink at its corner's margin, in the
-	// font engine's own measurements, so that is where it lands.
-	edge := fixed.I(margin)
-	var x, y fixed.Int26_6
+	// The baseline origin that puts the ink at its corner's margin, in the font
+	// engine's own measurements; the text is then drawn at the measured positions.
+	edge, wide, tall := int64(margin)<<6, int64(st.width)<<6, int64(st.height)<<6
+	var x, y int64
 	switch wm.position {
 	case TopLeft:
 		x, y = edge-m.minX, edge-m.minY
 	case TopRight:
-		x, y = fixed.I(st.width)-edge-m.maxX, edge-m.minY
+		x, y = wide-edge-m.maxX, edge-m.minY
 	case BottomLeft:
-		x, y = edge-m.minX, fixed.I(st.height)-edge-m.maxY
+		x, y = edge-m.minX, tall-edge-m.maxY
 	case Center:
-		x, y = fixed.I(st.width/2)-(m.minX+m.maxX)/2, fixed.I(st.height/2)-(m.minY+m.maxY)/2
+		x, y = int64(st.width/2)<<6-(m.minX+m.maxX)/2, int64(st.height/2)<<6-(m.minY+m.maxY)/2
 	default:
-		x, y = fixed.I(st.width)-edge-m.maxX, fixed.I(st.height)-edge-m.maxY
+		x, y = wide-edge-m.maxX, tall-edge-m.maxY
 	}
-	d := &font.Drawer{Dst: img, Src: image.NewUniform(c), Face: face, Dot: fixed.Point26_6{X: x, Y: y}}
-	d.DrawString(wm.text)
+	drawMeasured(img, face, wm.text, x, y, image.NewUniform(c))
 	return nil
 }
 

@@ -4,9 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"reflect"
-	"strings"
+	"strconv"
 	"sync"
 )
 
@@ -362,18 +363,16 @@ func (a Avatar) Foregrounds() []string { return cloneStrings(a.resolved().foregr
 
 // CacheKey identifies the rendered avatar: the same key means the same SVG and
 // (for one renderer version) the same raster. It hashes every attribute PHP's
-// Avatar::cacheKey covers, plus the font's content digest.
+// Avatar::cacheKey covers, with the font size's exact bits, plus the font's
+// content digest and the renderer version.
 func (a Avatar) CacheKey() string {
 	st := a.resolved()
-	var b strings.Builder
-	b.WriteString("avatar:")
-	b.WriteString(rasterVersion)
-	fmt.Fprintf(&b, "|%q|%q|%s|%d|%s|%s|%d|%d|%d|%q|%d|%q|%q|%q|%t",
-		st.name, st.initials, st.shape, st.chars, st.font.digest, phpFloat(st.fontSize),
-		st.width, st.height, st.border.Size, st.border.Color, st.border.Radius,
-		st.background, st.foreground, st.fontFamily, st.responsive)
-	sum := sha256.Sum256([]byte(b.String()))
-	return hex.EncodeToString(sum[:])
+	h := sha256.New()
+	hashFields(h, "avatar:"+rasterVersion, st.name, st.initials, string(st.shape), strconv.Itoa(st.chars),
+		st.font.digest, strconv.FormatUint(math.Float64bits(st.fontSize), 16), strconv.Itoa(st.width),
+		strconv.Itoa(st.height), strconv.Itoa(st.border.Size), st.border.Color, strconv.Itoa(st.border.Radius),
+		st.background, st.foreground, st.fontFamily, strconv.FormatBool(st.responsive))
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func (st *state) resolvedBorderColor() string {
@@ -547,15 +546,16 @@ func finalizeThemes(partials []namedTheme, base settings) []namedTheme {
 }
 
 func checkThemeNames(selected []string, themes []namedTheme) error {
-	for _, name := range selected {
+	for i, name := range selected {
 		if name == "" {
-			return fmt.Errorf("%w: theme name is empty", ErrUnknownTheme)
+			return fmt.Errorf("%w: theme %d of the selection is empty", ErrUnknownTheme, i+1)
 		}
 		if name == "*" {
 			continue
 		}
+		// The name is not repeated in the error: a theme can be chosen by a request.
 		if _, ok := lookupTheme(themes, name); !ok {
-			return fmt.Errorf("%w: %q", ErrUnknownTheme, name)
+			return fmt.Errorf("%w: theme %d of the selection is not registered", ErrUnknownTheme, i+1)
 		}
 	}
 	return nil

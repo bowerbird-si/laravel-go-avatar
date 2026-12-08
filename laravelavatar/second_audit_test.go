@@ -1,10 +1,14 @@
 package laravelavatar_test
 
 import (
+	"compress/zlib"
 	"encoding/base64"
 	"encoding/binary"
 	"hash/crc32"
 	"image"
+	"image/color"
+	"image/png"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -145,47 +149,177 @@ func TestCacheRefusesAFileThatDoesNotDecode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// One byte of the pixel stream changed, and the chunk's CRC mended: the
-	// file looks whole and does not inflate.
-	damaged, ok := damagePixels(raw)
+	header, pixels, ok := splitPNG(raw)
 	if !ok {
-		t.Fatal("the rendered file has no image data to damage")
+		t.Fatal("the rendered file is not IHDR, IDAT, IEND")
 	}
-	if _, format, err := image.Decode(strings.NewReader(string(damaged))); err == nil || format != "png" {
-		t.Fatalf("the damaged file still decodes, so the test proves nothing: %v", err)
-	}
-	if err := cache.From(ctx).Put(ctx, "avatar_"+a.CacheKey(), prefix+base64.StdEncoding.EncodeToString(damaged), time.Hour); err != nil {
+	plain, err := inflate(pixels)
+	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := laravelavatar.Base64(ctx, a)
-	if err != nil || got != want {
-		t.Errorf("a file that does not decode was served from the cache: %v", err)
+	badFilter := append([]byte(nil), plain...)
+	badFilter[0] = 5
+	// The smallest file the encoder writes: one RGB pixel, four inflated
+	// bytes, with the same bad filter byte.
+	small := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	small.Set(0, 0, color.RGBA{R: 0x80, G: 0x40, B: 0xc0, A: 0xff})
+	var buf strings.Builder
+	if err := png.Encode(&buf, small); err != nil {
+		t.Fatal(err)
 	}
+	smallHeader, smallPixels, ok := splitPNG([]byte(buf.String()))
+	smallPlain, err := inflate(smallPixels)
+	if !ok || smallHeader[9] != 2 || smallHeader[12] != 0 || len(smallPlain) != 4 {
+		t.Fatalf("png.Encode did not write a 1x1 RGB PNG: %v %v", ok, err)
+	}
+	secondStream, err := deflate(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ihdr, iend := pngChunk("IHDR", header), pngChunk("IEND", nil)
+	overlong := concat(ihdr, pngChunk("IDAT", pixels), iend)
+	binary.BigEndian.PutUint32(overlong[len(ihdr):], 0xffffffff)
+	type fileCase struct {
+		name string
+		file []byte
+		pass bool
+	}
+	split := assemblePNG(header, pixels, 2)
+	cases := []fileCase{
+		{"filter byte 5 on the first row", assemblePNG(header, mustDeflate(t, badFilter), 1), false},
+		{"tEXt before IDAT", concat(ihdr, pngChunk("tEXt", []byte("Comment\x00hi")), pngChunk("IDAT", pixels), iend), false},
+		{"a second zlib stream in IDAT", assemblePNG(header, concat(pixels, secondStream), 1), false},
+		{"bytes after the zlib stream in IDAT", assemblePNG(header, concat(pixels, []byte{0}), 1), false},
+		{"no IDAT", concat(ihdr, iend), false},
+		{"a byte after IEND", concat(raw, []byte{0}), false},
+		{"one byte short", assemblePNG(header, mustDeflate(t, plain[:len(plain)-1]), 1), false},
+		{"one byte long", assemblePNG(header, mustDeflate(t, concat(plain, []byte{0})), 1), false},
+		{"chunk length 0xFFFFFFFF", overlong, false},
+		{"1x1 RGB, filter byte 5", assemblePNG(smallHeader, mustDeflate(t, concat([]byte{5}, smallPlain[1:])), 1), false},
+		// The same PNG, its IDAT split in two, is served.
+		{"IDAT split in two", split, true},
+	}
+	for _, c := range cases {
+		if !c.pass && string(c.file) == string(raw) {
+			t.Fatalf("%s: the case equals the rendered file", c.name)
+		}
+	}
+
+	key := "avatar_" + a.CacheKey()
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			stored := prefix + base64.StdEncoding.EncodeToString(c.file)
+			if err := cache.From(ctx).Put(ctx, key, stored, time.Hour); err != nil {
+				t.Fatal(err)
+			}
+			got, err := laravelavatar.Base64(ctx, a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A served entry comes back as stored; a refused one is rendered
+			// again, returned as rendered and replaced in the cache.
+			served := got == stored
+			if served != c.pass {
+				t.Errorf("intactPNG = %v for this file", served)
+			}
+			after, found, err := cache.Get[string](ctx, key)
+			if err != nil || !found || after != got {
+				t.Errorf("the cache holds another value than was served: found=%v err=%v", found, err)
+			}
+		})
+	}
+	// The untouched file passes as well: a hit and a miss look alike for it,
+	// so its proof is the split twin, the same pixels in two IDAT chunks,
+	// served as stored.
 }
 
-// damagePixels changes one byte in the middle of the last IDAT chunk and mends
-// the chunk's CRC, so the file looks whole and does not inflate.
-func damagePixels(png []byte) ([]byte, bool) {
-	out := append([]byte(nil), png...)
-	start, length := -1, 0
-	for d := out[8:]; len(d) >= 12; d = d[12+length:] {
-		length = int(binary.BigEndian.Uint32(d))
-		if length > len(d)-12 {
-			return out, false
-		}
-		switch string(d[4:8]) {
-		case "IDAT":
-			start = len(out) - len(d)
-		case "IEND":
-			if start < 0 || length != 0 {
-				return out, false
-			}
-			out[start+8+length/2] ^= 0x5a
-			binary.BigEndian.PutUint32(out[start+8+length:], crc32.ChecksumIEEE(out[start+4:start+8+length]))
-			return out, true
-		}
+// mustDeflate is the zlib stream of b, as the encoder writes it.
+func mustDeflate(t *testing.T, b []byte) []byte {
+	t.Helper()
+	out, err := deflate(b)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return out, false
+	return out
+}
+
+// deflate compresses b as one zlib stream.
+func deflate(b []byte) ([]byte, error) {
+	var buf strings.Builder
+	w := zlib.NewWriter(&buf)
+	if _, err := w.Write(b); err != nil {
+		return nil, err
+	}
+	if err := w.Close(); err != nil {
+		return nil, err
+	}
+	return []byte(buf.String()), nil
+}
+
+// inflate reads a zlib stream to its end.
+func inflate(b []byte) ([]byte, error) {
+	r, err := zlib.NewReader(strings.NewReader(string(b)))
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	return io.ReadAll(r)
+}
+
+// pngChunk is a chunk of kind with body, its length and CRC written.
+func pngChunk(kind string, body []byte) []byte {
+	out := make([]byte, 12+len(body))
+	binary.BigEndian.PutUint32(out, uint32(len(body)))
+	copy(out[4:], kind)
+	copy(out[8:], body)
+	binary.BigEndian.PutUint32(out[8+len(body):], crc32.ChecksumIEEE(out[4:8+len(body)]))
+	return out
+}
+
+// assemblePNG is a file of header, IDAT chunks that hold stream cut into
+// parts pieces of about the same size, and IEND.
+func assemblePNG(header, stream []byte, parts int) []byte {
+	out := append([]byte(nil), "\x89PNG\r\n\x1a\n"...)
+	out = append(out, pngChunk("IHDR", header)...)
+	size := (len(stream) + parts - 1) / parts
+	for d := stream; len(d) > 0; {
+		n := min(size, len(d))
+		out = append(out, pngChunk("IDAT", d[:n])...)
+		d = d[n:]
+	}
+	return append(out, pngChunk("IEND", nil)...)
+}
+
+// splitPNG returns the IHDR body and the image data of a file of IHDR, one
+// IDAT and IEND.
+func splitPNG(file []byte) (header, pixels []byte, ok bool) {
+	if !strings.HasPrefix(string(file), "\x89PNG\r\n\x1a\n") {
+		return nil, nil, false
+	}
+	d := file[8:]
+	var bodies [][]byte
+	var kinds []string
+	for len(d) >= 12 {
+		length := int(binary.BigEndian.Uint32(d))
+		if length > len(d)-12 {
+			return nil, nil, false
+		}
+		kinds, bodies = append(kinds, string(d[4:8])), append(bodies, d[8:8+length])
+		d = d[12+length:]
+	}
+	if len(kinds) != 3 || kinds[0] != "IHDR" || kinds[1] != "IDAT" || kinds[2] != "IEND" || len(bodies[0]) != 13 {
+		return nil, nil, false
+	}
+	return bodies[0], bodies[1], true
+}
+
+// concat joins its arguments.
+func concat(parts ...[]byte) []byte {
+	var out []byte
+	for _, p := range parts {
+		out = append(out, p...)
+	}
+	return out
 }
 
 func TestRasterRequestsAreNotHeldToTheSVGCheck(t *testing.T) {
@@ -215,11 +349,11 @@ func TestCleanupAgeAndStatsReadDifferentDirectories(t *testing.T) {
 	ctx := app.Context()
 	store := laravelavatar.Storage(ctx)
 	now := time.Now()
-	app.writeFile(t, "exports/old.png", []byte("old"), now.Add(-48*time.Hour))
-	app.writeFile(t, "avatars/kept.png", []byte("kept"), now.Add(-48*time.Hour))
+	app.writeFile(t, "exports/0123456789abcdef_medium.png", []byte("old"), now.Add(-48*time.Hour))
+	app.writeFile(t, "avatars/kept_0123456789abcdef.png", []byte("kept"), now.Add(-48*time.Hour))
 
 	removed, err := store.CleanupAge(ctx, 24*time.Hour)
-	if err != nil || strings.Join(removed, ",") != "exports/old.png" {
+	if err != nil || strings.Join(removed, ",") != "exports/0123456789abcdef_medium.png" {
 		t.Fatalf("CleanupAge removed %q, %v", removed, err)
 	}
 	stats, err := store.Stats(ctx)
@@ -227,7 +361,7 @@ func TestCleanupAgeAndStatsReadDifferentDirectories(t *testing.T) {
 		t.Errorf("Stats counts the storage directory: %+v %v", stats, err)
 	}
 	report, err := store.Cleanup(ctx)
-	if err != nil || strings.Join(report.Old, ",") != "avatars/kept.png" {
+	if err != nil || strings.Join(report.Old, ",") != "avatars/kept_0123456789abcdef.png" {
 		t.Errorf("Cleanup removed %q from the storage directory: %v", report.Old, err)
 	}
 }

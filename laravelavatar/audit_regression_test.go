@@ -149,8 +149,11 @@ func TestBatchKeepsTheQuotaAndHidesNames(t *testing.T) {
 	app := newApp(t, nil, laravelavatar.WithMaxBytes(1))
 	ctx := app.Context()
 	store := laravelavatar.Storage(ctx)
-	if _, err := store.PutBatch(ctx, []string{"Ann Lee", "Bo Ray"}, avatar.PNGFormat); err != nil {
-		t.Fatal(err)
+	// The cap is smaller than one file: it removes what the batch just wrote,
+	// and the batch says so instead of returning paths that are gone.
+	items, err := store.PutBatch(ctx, []string{"Ann Lee", "Bo Ray"}, avatar.PNGFormat)
+	if !errors.Is(err, avatar.ErrLimitExceeded) || len(items) != 0 {
+		t.Errorf("a batch over the cap: %d items, %v; want an error that wraps ErrLimitExceeded and no item", len(items), err)
 	}
 	stats, err := store.Stats(ctx)
 	if err != nil || stats.Files != 0 || stats.Bytes != 0 {
@@ -236,19 +239,23 @@ func TestCleanupKeepsTheFirstOfEqualTimes(t *testing.T) {
 	store := laravelavatar.Storage(ctx)
 	now := time.Now()
 	content := []byte("same bytes")
-	// b comes after a in path order; both carry one modification time.
-	app.writeFile(t, "avatars/b.png", content, now)
-	app.writeFile(t, "avatars/a.png", content, now)
-	app.writeFile(t, "avatars/old.png", []byte("old"), now.Add(-48*time.Hour))
+	// Ann's file comes after Ada's in path order; both carry one modification time.
+	app.writeFile(t, "avatars/Ann_1111111111111111.png", content, now)
+	app.writeFile(t, "avatars/Ada_2222222222222222.png", content, now)
+	app.writeFile(t, "avatars/old_0123456789abcdef.png", []byte("old"), now.Add(-48*time.Hour))
 
 	report, err := store.Cleanup(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(report.Duplicates, ",") != "avatars/b.png" {
+	if strings.Join(report.Duplicates, ",") != "avatars/Ann_1111111111111111.png" {
 		t.Errorf("duplicates removed %q, want the later path only", report.Duplicates)
 	}
-	for p, want := range map[string]bool{"avatars/a.png": true, "avatars/b.png": false, "avatars/old.png": false} {
+	for p, want := range map[string]bool{
+		"avatars/Ada_2222222222222222.png": true,
+		"avatars/Ann_1111111111111111.png": false,
+		"avatars/old_0123456789abcdef.png": false,
+	} {
 		if exists, _ := storage.From(ctx).Exists(ctx, p); exists != want {
 			t.Errorf("%s exists = %v, want %v", p, exists, want)
 		}

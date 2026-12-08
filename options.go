@@ -65,6 +65,8 @@ const (
 	// MaxDuplicateHashBytes is the largest stored file the duplicate cleanup
 	// reads to compare contents; larger files are never treated as duplicates.
 	MaxDuplicateHashBytes = 8 << 20
+	// MaxThemeNames is the largest number of names in one theme selection.
+	MaxThemeNames = 64
 )
 
 type fieldSet uint32
@@ -420,7 +422,7 @@ func Fonts(fonts ...Typeface) Option {
 func AddTheme(name string, opts ...Option) Option {
 	return func(s *settings) error {
 		if !validThemeName(name) {
-			return fmt.Errorf("%w: theme name %q must be 1..64 letters, digits, '-', '_' or '.'", ErrInvalidOption, name)
+			return fmt.Errorf("%w: a theme name must be 1..64 letters, digits, '-', '_' or '.'", ErrInvalidOption)
 		}
 		partial := emptySettings()
 		if err := applyOptions(opts, &partial, false); err != nil {
@@ -433,14 +435,25 @@ func AddTheme(name string, opts ...Option) Option {
 }
 
 // Theme selects the themes one is picked from by the name's hash, PHP's
-// `config.theme` and `Avatar::setTheme`. Pass one name or several. In the
-// options for [New], "*" selects every registered theme; on an avatar it is an
-// error, because PHP's setTheme ignores it there. A name that is not
-// registered is an error when the options are applied, unlike PHP's no-op.
+// `config.theme` and `Avatar::setTheme`. Pass one name or several, at most
+// [MaxThemeNames], each a registered theme's name or "*". In the options for
+// [New], "*" selects every registered theme; inside a list on an avatar it is
+// expanded the same way, while a lone "*" on an avatar is an error, because
+// PHP's setTheme ignores it there. A name that is not registered is an error
+// when the options are applied, unlike PHP's no-op.
 func Theme(names ...string) Option {
 	return func(s *settings) error {
 		if len(names) == 0 {
 			return fmt.Errorf("%w: theme selection is empty", ErrInvalidOption)
+		}
+		if len(names) > MaxThemeNames {
+			return fmt.Errorf("%w: %d theme names, the limit is %d", ErrLimitExceeded, len(names), MaxThemeNames)
+		}
+		for i, name := range names {
+			// The name is not repeated in the error: a theme can be chosen by a request.
+			if name != "*" && !validThemeName(name) {
+				return fmt.Errorf("%w: theme %d of the selection is not a theme name: expected 1..64 letters, digits, '-', '_', '.' or \"*\"", ErrUnknownTheme, i+1)
+			}
 		}
 		s.theme = cloneStrings(names)
 		s.themeSet = true
@@ -565,7 +578,7 @@ func Dimension(width, height int) Option {
 func WithShape(shape Shape) Option {
 	return func(s *settings) error {
 		if shape != Circle && shape != Square {
-			return fmt.Errorf("%w: %q", ErrInvalidShape, shape)
+			return fmt.Errorf("%w: shape must be circle or square", ErrInvalidShape)
 		}
 		s.shape = shape
 		s.set |= fShape

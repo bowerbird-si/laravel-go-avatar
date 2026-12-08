@@ -102,18 +102,20 @@ func (a Avatar) ValidateSafeSVG() error {
 	if hasForbiddenXMLControl(resolved.initials) || hasXMLIllegalRune(resolved.initials) {
 		return fmt.Errorf("%w: initials contain a character XML forbids", ErrUnsafeSVG)
 	}
+	// The refused value is not repeated: a color or a font family can come from
+	// a request.
 	if !isSafeSVGPaint(resolved.background) {
-		return fmt.Errorf("%w: unsafe background paint %q", ErrUnsafeSVG, resolved.background)
+		return fmt.Errorf("%w: the background is not a color the SVG allowlist accepts", ErrUnsafeSVG)
 	}
 	if !isSafeSVGPaint(resolved.foreground) {
-		return fmt.Errorf("%w: unsafe foreground paint %q", ErrUnsafeSVG, resolved.foreground)
+		return fmt.Errorf("%w: the foreground is not a color the SVG allowlist accepts", ErrUnsafeSVG)
 	}
 	if bc := resolved.resolvedBorderColor(); !isSafeSVGPaint(bc) {
-		return fmt.Errorf("%w: unsafe border paint %q", ErrUnsafeSVG, bc)
+		return fmt.Errorf("%w: the border color is not a color the SVG allowlist accepts", ErrUnsafeSVG)
 	}
 	if resolved.fontFamily != "" && resolved.fontFamily != "0" {
 		if !isSafeFontFamily(resolved.fontFamily) {
-			return fmt.Errorf("%w: unsafe font-family %q", ErrUnsafeSVG, resolved.fontFamily)
+			return fmt.Errorf("%w: the font family is not on the SVG allowlist", ErrUnsafeSVG)
 		}
 	}
 	return nil

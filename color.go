@@ -42,7 +42,7 @@ func parseColor(raw string) (color.NRGBA, error) {
 	if strings.HasPrefix(low, "hsla(") && strings.HasSuffix(low, ")") {
 		return parseHSLColor(s[5:len(s)-1], true)
 	}
-	return color.NRGBA{}, fmt.Errorf("%w: unsupported color %q", ErrInvalidColor, raw)
+	return color.NRGBA{}, fmt.Errorf("%w: unsupported color; expected a name, #hex, rgb(), rgba(), hsl() or hsla()", ErrInvalidColor)
 }
 
 func parseHexColor(h string) (color.NRGBA, error) {
@@ -52,7 +52,7 @@ func parseHexColor(h string) (color.NRGBA, error) {
 		g, ok2 := hexNibble(h[1])
 		b, ok3 := hexNibble(h[2])
 		if !ok1 || !ok2 || !ok3 {
-			return color.NRGBA{}, fmt.Errorf("%w: invalid hex #%s", ErrInvalidColor, h)
+			return color.NRGBA{}, fmt.Errorf("%w: invalid hex color: expected only hex digits", ErrInvalidColor)
 		}
 		return color.NRGBA{R: r * 17, G: g * 17, B: b * 17, A: 255}, nil
 	case 4:
@@ -61,7 +61,7 @@ func parseHexColor(h string) (color.NRGBA, error) {
 		b, ok3 := hexNibble(h[2])
 		a, ok4 := hexNibble(h[3])
 		if !ok1 || !ok2 || !ok3 || !ok4 {
-			return color.NRGBA{}, fmt.Errorf("%w: invalid hex #%s", ErrInvalidColor, h)
+			return color.NRGBA{}, fmt.Errorf("%w: invalid hex color: expected only hex digits", ErrInvalidColor)
 		}
 		return color.NRGBA{R: r * 17, G: g * 17, B: b * 17, A: a * 17}, nil
 	case 6:
@@ -69,7 +69,7 @@ func parseHexColor(h string) (color.NRGBA, error) {
 		g, ok2 := hexByte(h[2], h[3])
 		b, ok3 := hexByte(h[4], h[5])
 		if !ok1 || !ok2 || !ok3 {
-			return color.NRGBA{}, fmt.Errorf("%w: invalid hex #%s", ErrInvalidColor, h)
+			return color.NRGBA{}, fmt.Errorf("%w: invalid hex color: expected only hex digits", ErrInvalidColor)
 		}
 		return color.NRGBA{R: r, G: g, B: b, A: 255}, nil
 	case 8:
@@ -78,11 +78,11 @@ func parseHexColor(h string) (color.NRGBA, error) {
 		b, ok3 := hexByte(h[4], h[5])
 		a, ok4 := hexByte(h[6], h[7])
 		if !ok1 || !ok2 || !ok3 || !ok4 {
-			return color.NRGBA{}, fmt.Errorf("%w: invalid hex #%s", ErrInvalidColor, h)
+			return color.NRGBA{}, fmt.Errorf("%w: invalid hex color: expected only hex digits", ErrInvalidColor)
 		}
 		return color.NRGBA{R: r, G: g, B: b, A: a}, nil
 	default:
-		return color.NRGBA{}, fmt.Errorf("%w: invalid hex length #%s", ErrInvalidColor, h)
+		return color.NRGBA{}, fmt.Errorf("%w: invalid hex color: expected 3, 4, 6 or 8 digits, got %d", ErrInvalidColor, len(h))
 	}
 }
 
@@ -107,12 +107,16 @@ func hexByte(hi, lo byte) (uint8, bool) {
 
 func parseRGBColor(inner string, withAlpha bool) (color.NRGBA, error) {
 	parts := strings.Split(inner, ",")
-	if (!withAlpha && len(parts) != 3) || (withAlpha && len(parts) != 4) {
-		return color.NRGBA{}, fmt.Errorf("%w: invalid rgb(%s)", ErrInvalidColor, inner)
+	want := 3
+	if withAlpha {
+		want = 4
+	}
+	if len(parts) != want {
+		return color.NRGBA{}, fmt.Errorf("%w: invalid rgb color: expected %d comma-separated parts", ErrInvalidColor, want)
 	}
 	var rgb [3]uint8
 	for i := 0; i < 3; i++ {
-		v, err := parseChannel255(strings.TrimSpace(parts[i]))
+		v, err := parseChannel255(strings.TrimSpace(parts[i]), i)
 		if err != nil {
 			return color.NRGBA{}, err
 		}
@@ -120,7 +124,7 @@ func parseRGBColor(inner string, withAlpha bool) (color.NRGBA, error) {
 	}
 	a := uint8(255)
 	if withAlpha {
-		av, err := parseAlpha(strings.TrimSpace(parts[3]))
+		av, err := parseAlpha(strings.TrimSpace(parts[3]), 3)
 		if err != nil {
 			return color.NRGBA{}, err
 		}
@@ -157,58 +161,67 @@ func cssFloat(s string) (float64, bool) {
 	return f, err == nil
 }
 
-func parseChannel255(s string) (uint8, error) {
+// parseChannel255 reads a channel as a number within 0..255 or a percentage.
+// The error names the part's position, never its text: a color can come from
+// a request.
+func parseChannel255(s string, index int) (uint8, error) {
 	if strings.HasSuffix(s, "%") {
 		f, ok := cssFloat(strings.TrimSuffix(s, "%"))
 		if !ok || f < 0 || f > 100 {
-			return 0, fmt.Errorf("%w: invalid channel %q", ErrInvalidColor, s)
+			return 0, fmt.Errorf("%w: rgb part %d is not a number within 0..255 or a percentage within 0..100%%", ErrInvalidColor, index+1)
 		}
 		return uint8(math.Round(f * 2.55)), nil
 	}
 	f, ok := cssFloat(s)
 	if !ok || f < 0 || f > 255 {
-		return 0, fmt.Errorf("%w: invalid channel %q", ErrInvalidColor, s)
+		return 0, fmt.Errorf("%w: rgb part %d is not a number within 0..255 or a percentage within 0..100%%", ErrInvalidColor, index+1)
 	}
 	return uint8(math.Round(f)), nil
 }
 
-func parseAlpha(s string) (uint8, error) {
+// parseAlpha reads an alpha as a number within 0..1 or a percentage. The
+// error names the part's position, never its text.
+func parseAlpha(s string, index int) (uint8, error) {
 	if strings.HasSuffix(s, "%") {
 		f, ok := cssFloat(strings.TrimSuffix(s, "%"))
 		if !ok || f < 0 || f > 100 {
-			return 0, fmt.Errorf("%w: invalid alpha %q", ErrInvalidColor, s)
+			return 0, fmt.Errorf("%w: part %d is not an alpha within 0..1 or a percentage within 0..100%%", ErrInvalidColor, index+1)
 		}
 		return uint8(math.Round(f * 2.55)), nil
 	}
 	f, ok := cssFloat(s)
 	if !ok || f < 0 || f > 1 {
-		return 0, fmt.Errorf("%w: invalid alpha %q", ErrInvalidColor, s)
+		return 0, fmt.Errorf("%w: part %d is not an alpha within 0..1 or a percentage within 0..100%%", ErrInvalidColor, index+1)
 	}
 	return uint8(math.Round(f * 255)), nil
 }
 
 func parseHSLColor(inner string, withAlpha bool) (color.NRGBA, error) {
 	parts := strings.Split(inner, ",")
-	if (!withAlpha && len(parts) != 3) || (withAlpha && len(parts) != 4) {
-		return color.NRGBA{}, fmt.Errorf("%w: invalid hsl(%s)", ErrInvalidColor, inner)
+	want := 3
+	if withAlpha {
+		want = 4
+	}
+	if len(parts) != want {
+		return color.NRGBA{}, fmt.Errorf("%w: invalid hsl color: expected %d comma-separated parts", ErrInvalidColor, want)
 	}
 	hStr := strings.TrimSpace(parts[0])
 	hStr = strings.TrimSuffix(hStr, "deg")
 	h, ok := cssFloat(hStr)
 	if !ok {
-		return color.NRGBA{}, fmt.Errorf("%w: invalid hue %q", ErrInvalidColor, parts[0])
+		return color.NRGBA{}, fmt.Errorf("%w: hsl part 1 is not a hue: expected a number with an optional \"deg\"", ErrInvalidColor)
 	}
-	sVal, err := parsePercentUnit(strings.TrimSpace(parts[1]))
+	sVal, err := parsePercentUnit(strings.TrimSpace(parts[1]), 2)
 	if err != nil {
 		return color.NRGBA{}, err
 	}
-	lVal, err := parsePercentUnit(strings.TrimSpace(parts[2]))
+	lVal, err := parsePercentUnit(strings.TrimSpace(parts[2]), 3)
 	if err != nil {
 		return color.NRGBA{}, err
 	}
 	a := uint8(255)
 	if withAlpha {
-		av, err := parseAlpha(strings.TrimSpace(parts[3]))
+		av, err := parseAlpha(strings.TrimSpace(parts[3]), 3)
 		if err != nil {
 			return color.NRGBA{}, err
 		}
@@ -218,13 +231,15 @@ func parseHSLColor(inner string, withAlpha bool) (color.NRGBA, error) {
 	return color.NRGBA{R: r, G: g, B: b, A: a}, nil
 }
 
-func parsePercentUnit(s string) (float64, error) {
-	if !strings.HasSuffix(s, "%") {
-		return 0, fmt.Errorf("%w: expected percentage, got %q", ErrInvalidColor, s)
+// parsePercentUnit reads a percentage within 0..100%. The error names the
+// part's position, never its text.
+func parsePercentUnit(s string, index int) (float64, error) {
+	f, ok := 0.0, false
+	if strings.HasSuffix(s, "%") {
+		f, ok = cssFloat(strings.TrimSuffix(s, "%"))
 	}
-	f, ok := cssFloat(strings.TrimSuffix(s, "%"))
 	if !ok || f < 0 || f > 100 {
-		return 0, fmt.Errorf("%w: invalid percentage %q", ErrInvalidColor, s)
+		return 0, fmt.Errorf("%w: hsl part %d is not a percentage within 0..100%%", ErrInvalidColor, index)
 	}
 	return f / 100.0, nil
 }

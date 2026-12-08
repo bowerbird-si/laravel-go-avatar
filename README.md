@@ -89,7 +89,7 @@ Follows [laravolt/avatar](https://github.com/laravolt/avatar) 8.0.2 (commit `321
 
 | Parity level | Abilities | Covered | Diverged | Planned | PHP fixtures | Last verified |
 | --- | --- | --- | --- | --- | --- | --- |
-| full | 66 | 37 | 29 | 0 | 146 | 2026-12-07 |
+| full | 66 | 35 | 31 | 0 | 146 | 2026-12-07 |
 
 Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/laravel-go-avatar/blob/main/parity.toml), with the tests that cover it or the reason it differs.
 <!-- /kit:parity -->
@@ -110,11 +110,13 @@ Every ability that differs, with its reason. The parity table counts the covered
 - JPEG and WebP files are not byte-identical to PHP's: the encoders differ, and WebP is always lossless
   here where PHP writes lossy files by default. PHP's PNG interlacing, WebP quality and progressive
   JPEG options have no counterpart; `PNGCompression` offers Go's four levels.
+- A glyph's ink is bounded: at most twice the font size plus 64 pixels from its origin, and at most
+  four times the image in area. Over the budget the raster is an error; GD draws what the font declares.
 - Shapes are a closed set: an unknown shape is an error when it is set, and so is `Circle` in another
   letter case, which PHP's raster accepts. PHP's SVG draws no shape for either and still returns the
   markup.
 - Gravatar query parameters are percent-encoded. PHP concatenates them raw, so a value with `&` or `=`
-  can add or replace a parameter.
+  can add or replace a parameter. At most 32 parameters within 4096 bytes are kept; PHP keeps all.
 - There is no string conversion for PHP's `(string)` cast. Call `Base64` or `DataURI(PNGFormat)`.
 
 **Themes, getters and fonts**
@@ -122,13 +124,17 @@ Every ability that differs, with its reason. The parity table counts the covered
 - A theme that was never registered is an error, also as one name of a list where PHP falls back.
   A list with `"*"` in it is expanded, as in PHP's configuration; a lone `"*"` on an avatar is an
   error, because PHP's `setTheme` ignores it there.
+- Attributes fixed with `With` stay fixed when a theme is applied or selected later, and on `Create`.
+  PHP's `applyTheme`, `setTheme` and `create` replace every attribute a theme defines, including the
+  ones set before.
 - `Initials()` returns the initials of the current name as soon as the avatar is created. PHP's
   `getInitial()` holds what the last render built: empty before one, and stale after another
   `create()`.
 - A font file that cannot be read is an error when it is loaded. PHP ignores the path and keeps the
   previous font, which can still render.
-- No error repeats a refused value, such as a name, a color, a watermark text or a size, because
-  those can come from a request. They give the position, the format and the rule instead.
+- No error repeats a refused value, such as a name, a color, a watermark text or a size, nor a path
+  with a name in it, because those can come from a request. They give the position, the format and
+  the rule instead.
 - There are no by-name attribute getters (`getAttribute('shape')`). Use the typed getters: `Shape`,
   `Background`, `Width` and the rest.
 
@@ -145,7 +151,14 @@ and then throw a `TypeError`, because `save()` returns void. All of them work he
 - Stored files are named `<name>_<file id>.<ext>` without PHP's date, so one avatar maps to one file on
   every day. The file id derives from everything the avatar renders and from the encode options,
   hashed with SHA-256 into sixteen characters; PHP hashes fewer inputs with md5 and keeps eight.
-- Exports have no timestamp in their names, so exporting again replaces the same files.
+- The responsive and batch exports have no timestamp in their names, so exporting again replaces the
+  same files. PHP's `exportResponsive`, `batchExport` and `createAndExport` add a timestamp.
+  `getCachedUrl` has none in PHP either.
+- Cleanup and `Stats` see only files with a name the package gives its own files; any other file in
+  the directory is never counted or removed. PHP's `performCleanup` and `cleanup` take every file.
+- A max age of zero removes nothing, where PHP's `setMaxFileAge(0)` and `cleanup(0)` use now as the
+  cutoff and remove every file. Of duplicate files with one modification time, the first in path
+  order stays, where PHP keeps the later one.
 - The store keeps no list of exported files: `getExportedFiles` and `clearExportedFiles` have no
   counterpart, and every method returns the files it wrote.
 - `getStorageMetrics` has no counterpart. `Store.Stats` measures the storage directory, the one the cap
@@ -153,6 +166,13 @@ and then throw a `TypeError`, because `save()` returns void. All of them work he
   file size.
 - `getCachedOrGenerate` caches a URL in PHP and the exact object key here, and accepts a cached
   location only when it is the path the request itself would store.
+- A cached base64 entry is served only when it is a complete PNG that decodes; PHP serves any
+  nonempty cached string.
+- A stored SVG is read back before `CachedKey` or `CachedOrStore` answers, and must hold the avatar's
+  own markup. Raster files are not read back.
+- Every writer creates what it can before the first file, and returns the files it wrote with an
+  error that stops it midway. A file the storage cap removes at once is an error that wraps
+  `ErrLimitExceeded`; PHP's store does not check the cap at all.
 - `createAndExport` and `batchCreateAndExport` store a repeated name once and accept an empty batch.
   PHP counts every entry and divides by zero on an empty batch. PHP's `createAndExport` builds each
   responsive variant from a suffixed name, with that name's colors, and stores it with the optimized
@@ -160,7 +180,9 @@ and then throw a `TypeError`, because `save()` returns void. All of them work he
   `Stored` per format; PHP returns a URL and a cached URL.
 - Responses default to `Cache-Control: private, no-store`, where PHP's HD response would send
   `public, max-age=31536000`; public caching is an option. The ETag is the SHA-256 of the body, where
-  PHP's is its md5.
+  PHP's is its md5. `Response` also serves SVG. `If-None-Match` is read as a list of entity tags that
+  must be well formed as a whole: `*` matches only as the whole field, more than 16 lines or 4096 bytes
+  never match, and a present field always takes precedence over `If-Modified-Since`.
 - The watermark stays on the image, which is what the PHP method intends: PHP draws it and then
   rebuilds the avatar, which discards it. The text is aligned to its corner, and an image too small
   for it is an error. `opacity` is the real opacity: 0.7 by default, the picture PHP's default
@@ -174,6 +196,9 @@ and then throw a `TypeError`, because `save()` returns void. All of them work he
   avatar's. PHP's provider also binds `avatar.generator` separately, publishes two configuration
   files and is discovered by Composer. There is nothing to publish or discover here: the settings are
   the `AVATAR_*` variables and the options of `laravelavatar.New`.
+- Every output of `laravelavatar`, and every file the store writes, is checked with the rules of
+  `avatar.SafeSVG`: an avatar whose SVG is not safe to embed is refused with `ErrUnsafeSVG`. PHP
+  embeds whatever its attributes hold.
 - The HD size, font size, JPEG quality and responsive sizes are options of the package when the
   application boots. PHP's setters change an existing avatar instead, and its HD constructor forces
   the Imagick driver.
@@ -201,7 +226,7 @@ See the [guide](docs/index.md). It covers [styling](docs/styling.md), [output an
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-65 tests · 146 PHP fixtures · 12 fuzz targets (counted by `kit readme`)
+86 tests · 146 PHP fixtures · 13 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

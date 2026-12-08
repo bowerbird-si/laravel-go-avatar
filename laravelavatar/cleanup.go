@@ -1,6 +1,7 @@
 package laravelavatar
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bowerbird-si/laravel-go-avatar"
 	"go.laravel.com/storage"
@@ -29,16 +31,30 @@ type fileInfo struct {
 	Modified time.Time
 }
 
-// list returns the files under dir, sorted by path, and only those: cleanup
-// never touches a file outside its directory.
+// list returns the files the package could have written under dir, sorted by
+// path, and only those: any other file there is never listed, so it is never
+// counted, deleted or taken for a duplicate.
 func (s *Store) list(ctx context.Context, disk *storage.Disk, dir string) ([]fileInfo, error) {
 	var files []fileInfo
-	prefix := dir + "/"
+	err := s.eachOwnFile(ctx, disk, dir, func(f fileInfo) error {
+		files = append(files, f)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(files, func(a, b fileInfo) int { return strings.Compare(a.Path, b.Path) })
+	return files, nil
+}
+
+// eachOwnFile passes every file the package could have written under dir to
+// fn, as the disk lists it. One removed since the listing is skipped.
+func (s *Store) eachOwnFile(ctx context.Context, disk *storage.Disk, dir string, fn func(fileInfo) error) error {
 	for p, err := range disk.AllFiles(ctx, dir) {
 		if err != nil {
-			return nil, err
+			return hidePath(err)
 		}
-		if !strings.HasPrefix(p, prefix) {
+		if !s.ownFile(dir, p) {
 			continue
 		}
 		meta, err := disk.Stat(ctx, p)
@@ -46,29 +62,120 @@ func (s *Store) list(ctx context.Context, disk *storage.Disk, dir string) ([]fil
 			continue // removed since the listing
 		}
 		if err != nil {
-			return nil, err
+			return hidePath(err)
 		}
-		files = append(files, fileInfo{Path: p, Size: meta.Size, Modified: meta.LastModified})
+		if err := fn(fileInfo{Path: p, Size: meta.Size, Modified: meta.LastModified}); err != nil {
+			return err
+		}
 	}
-	slices.SortFunc(files, func(a, b fileInfo) int { return strings.Compare(a.Path, b.Path) })
-	return files, nil
+	return nil
 }
 
+// ownFile reports whether p, listed under dir, has a name this package gives
+// a file it writes into dir: in the storage directory
+// <storage name>_<file id>.<ext>, in the export directory
+// <file id>[_<size name>].<ext> and <sanitized name>_sprite.<ext>. Any other
+// file in those directories is not the package's.
+func (s *Store) ownFile(dir, p string) bool {
+	name, ok := strings.CutPrefix(p, dir+"/")
+	if !ok || strings.Contains(name, "/") {
+		return false
+	}
+	dot := strings.LastIndexByte(name, '.')
+	if dot < 1 || !knownExtension(name[dot+1:]) {
+		return false
+	}
+	base := name[:dot]
+	if dir == s.svc.settings.directory && len(base) >= 17 && base[len(base)-17] == '_' &&
+		isFileID(base[len(base)-16:]) && storageNameOK(base[:len(base)-17]) {
+		return true
+	}
+	if dir != s.svc.settings.exportDir {
+		return false
+	}
+	if isFileID(base) {
+		return true
+	}
+	if id, size, ok := strings.Cut(base, "_"); ok && isFileID(id) && avatar.ValidSizeName(size) {
+		return true
+	}
+	prefix, ok := strings.CutSuffix(base, "_sprite")
+	return ok && sanitizedFilename(prefix)
+}
+
+// knownExtension reports whether ext is that of a format the package writes.
+func knownExtension(ext string) bool {
+	return ext == "png" || ext == "jpg" || ext == "webp" || ext == "svg"
+}
+
+// storageNameOK reports whether s is what [storageName] makes of a name: at
+// most 100 letters, digits, "-" or "_".
+func storageNameOK(s string) bool {
+	if len(s) > 100 {
+		return false
+	}
+	for i := range len(s) {
+		if c := s[i]; !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// isFileID reports whether s is sixteen lowercase hex characters.
+func isFileID(s string) bool {
+	if len(s) != 16 {
+		return false
+	}
+	for i := range len(s) {
+		if c := s[i]; !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// sanitizedFilename reports whether name is a result of [avatar.SanitizeFilename]
+// for some name: what the package puts before "_sprite".
+func sanitizedFilename(name string) bool {
+	if name == "" || len(name) > 100 || !utf8.ValidString(name) {
+		return false
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f || strings.ContainsRune(`\/:*?"<>|`, r) {
+			return false
+		}
+	}
+	return !strings.HasPrefix(name, ".") && !strings.Contains(name, "..") && !strings.Contains(name, "__") &&
+		!strings.ContainsAny(name[len(name)-1:], "_. ")
+}
+
+// totalBytes sums the sizes of the storage directory's files, reading the
+// listing as a stream, and stops at math.MaxInt64.
 func (s *Store) totalBytes(ctx context.Context, disk *storage.Disk) (int64, error) {
-	files, err := s.list(ctx, disk, s.svc.settings.directory)
+	var total int64
+	err := s.eachOwnFile(ctx, disk, s.svc.settings.directory, func(f fileInfo) error {
+		total = addBytes(total, f.Size)
+		return nil
+	})
 	if err != nil {
 		return 0, err
-	}
-	var total int64
-	for _, f := range files {
-		total += f.Size
 	}
 	return total, nil
 }
 
+// addBytes adds size to total, staying at math.MaxInt64 past it.
+func addBytes(total, size int64) int64 {
+	if size > math.MaxInt64-total {
+		return math.MaxInt64
+	}
+	return total + size
+}
+
 // CleanupAge removes the export directory's files older than maxAge, PHP's
 // HDAvatarResponse::cleanup. A maxAge of zero or less removes nothing. Like
-// [Store.Cleanup], it runs under the cleanup lock.
+// [Store.Cleanup], it runs under the cleanup lock, and it only sees files
+// the package could have written there; any other file stays.
 func (s *Store) CleanupAge(ctx context.Context, maxAge time.Duration) ([]string, error) {
 	if maxAge <= 0 {
 		return nil, nil
@@ -110,7 +217,7 @@ func deleteFile(ctx context.Context, disk *storage.Disk, p string) (bool, error)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
-	return err == nil, err
+	return err == nil, hidePath(err)
 }
 
 // removeOlder deletes the files of dir modified before now minus maxAge, and
@@ -152,7 +259,9 @@ type CleanupReport struct {
 // the largest files until at most 80% of the cap remains, then duplicate
 // contents, of which the oldest copy stays. A cap of zero or less skips the
 // quota step. One cleanup runs at a time across the processes sharing the
-// cache store; another that is running returns [ErrCleanupInProgress].
+// cache store; another that is running returns [ErrCleanupInProgress]. It
+// only sees files the package could have written in the storage directory:
+// any other file there is never counted, removed or taken for a duplicate.
 func (s *Store) Cleanup(ctx context.Context) (CleanupReport, error) {
 	disk, err := s.svc.disk(ctx)
 	if err != nil {
@@ -191,18 +300,18 @@ func (s *Store) removeOverQuota(ctx context.Context, disk *storage.Disk) ([]stri
 	}
 	var total int64
 	for _, f := range files {
-		total += f.Size
+		total = addBytes(total, f.Size)
 	}
 	if total <= limit {
 		return nil, nil
 	}
 	slices.SortStableFunc(files, func(a, b fileInfo) int {
-		if a.Size != b.Size {
-			return int(b.Size - a.Size) // largest first
+		if c := cmp.Compare(b.Size, a.Size); c != 0 {
+			return c // largest first
 		}
 		return strings.Compare(a.Path, b.Path)
 	})
-	target := limit * 80 / 100
+	target := limit - limit/5
 	var removed []string
 	for _, f := range files {
 		if total <= target {
@@ -240,7 +349,7 @@ func (s *Store) removeDuplicates(ctx context.Context, disk *storage.Disk) ([]str
 			continue
 		}
 		if err != nil {
-			return removed, err
+			return removed, hidePath(err)
 		}
 		hash := contentDigest(content)
 		earlier, seen := kept[hash]

@@ -11,16 +11,27 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - The `avatar` package: initials from names and email addresses, PHP's themes with colors and fonts picked by the name, SVG that matches PHP byte for byte, PNG, JPEG and WebP from a pure-Go renderer, Gravatar URLs, file exports, watermarks and sprite sheets.
 - `avatar.SafeSVG`, a check that an avatar's SVG is safe to embed: colors and font family from an allowlist, and no character XML forbids.
 - The `laravelavatar` package for Laravel for Go: the `AVATAR_*` settings, cached base64 data URIs, HTTP responses with ETags and conditional requests, storage on a disk with cleanup and statistics, and the `avatarSVG`, `avatarBase64` and `avatarGravatar` template helpers.
-- Conformance tests against the 146 PHP fixtures that the Rust port owns, through the exported API as well as the package's internals, and twelve fuzz targets for every parser of untrusted input, the cache's included.
+- Conformance tests against the 146 PHP fixtures that the Rust port owns, through the exported API as well as the package's internals, and thirteen fuzz targets for every parser of untrusted input, the cache's included.
 
 ### Fixed
 
 - A theme list with `"*"` in it is expanded as in the configuration; only a lone `"*"` on an avatar is an error, as PHP ignores it there.
 - The base64 cache accepts only a complete PNG that decodes to the bytes its header announces, with a bounded inflate; before, a crafted entry could end without image data.
 - `If-None-Match` is read as a list of entity tags, so a comma inside a quoted tag no longer splits it.
-- `EncodeFingerprint` hashes every field with its length and the exact float bits, and `ContentHash` its fields with their lengths, so two settings never share one.
+- `EncodeFingerprint` hashes every field with its length and the exact float bits, and `ContentHash` its fields with their lengths, which removes the collisions two settings had.
 - A watermark is measured in the font engine's own units and placed at its corner's margin; a glyph the font lacks counts for the raster budget, which now comes from the font size, not from the font file.
 - `EncodeImage` refuses an empty image, and `Save` an invalid option before it creates the file.
 - `PutBatch` and `BatchExport` check every name and the size before the first file is written, `WithSizes` and the settings refuse more than `MaxBatchSize` sizes, and the storage cap holds after a batch that stops halfway.
 - `Store.CachedKey` runs the SVG safety check for SVG only, as the raster formats need none.
 - No error repeats a refused value, such as a name, a color, a watermark text or a size, and a color is valid CSS only when a decimal point is followed by a digit.
+- `If-None-Match` takes precedence over `If-Modified-Since` whenever it is present, even when empty; its list must be well formed as a whole, `*` matches only as the whole field, and more than 16 lines or 4096 bytes never match.
+- The base64 cache checks the filter byte of every row, admits only the encoder's chunk layout, requires the zlib stream to end with its checksum and nothing after it, and compares chunk lengths before narrowing them.
+- A watermark is drawn at the pen positions it was measured with, kerning included, so it stays inside its margin.
+- A glyph's ink is bounded in area by four times the image, and the glyphs of one text together by four times that, so a large font size costs no more on a small image than the image allows.
+- Every writer of the store creates or places everything it can before the first file, and returns the files it wrote with an error that stops it midway. A file the storage cap removes at once is an error that wraps `ErrLimitExceeded`; exports into an export directory that overlaps the storage directory count for the cap; the cleanup a write starts no longer ends with the request.
+- Cleanup and `Stats` see only files with a name the package gives its own files.
+- A stored SVG is read back before `CachedKey` or `CachedOrStore` answers, and must hold the avatar's own markup.
+- No error repeats a path with a name in it either, and no refused value in any syntax: colors, shapes, themes, size and format names, SVG paints and font families.
+- `CacheKey` hashes the font size's exact bits, as `ContentHash` does.
+- The Gravatar query keeps at most 32 parameters within 4096 bytes, a theme selection at most 64 names, and `SanitizeFilename` reads at most the first 192 bytes of a name.
+- `Save` refuses a watermark with SVG before it creates a file, and sets the file's mode through the open file.

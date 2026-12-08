@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	"math"
 
 	"golang.org/x/image/font"
@@ -13,7 +14,7 @@ import (
 
 // rasterVersion tags raster output in cache keys, so a renderer change never
 // reuses stale cached images.
-const rasterVersion = "r1"
+const rasterVersion = "r2"
 
 // Image renders the avatar as a transparent RGBA raster with a pure-Go
 // anti-aliased renderer. It corresponds to PHP's Avatar::buildAvatar and
@@ -97,52 +98,95 @@ func phpTrunc(v float64) int {
 }
 
 type glyphMetrics struct {
-	xmin, xmax int // ink extents in whole pixels, relative to the baseline origin
+	xmin, xmax int // GD's rounded ink extents in whole pixels, relative to the baseline origin
 	ymin, ymax int
 	height     int
-	ok         bool
+	ok         bool // the font has at least one glyph of the text
 	over       bool // a glyph exceeded the raster budget
 
-	// The same ink extents as the font engine reports them, before rounding:
-	// placement that must stay inside a margin works with these.
-	minX, maxX, minY, maxY fixed.Int26_6
+	// The ink as the font engine measures it, before rounding: 26.6 units in
+	// 64 bits, so a long line cannot overflow. Placement that must stay inside
+	// a margin works with these; ink says whether there is any.
+	minX, maxX, minY, maxY int64
+	ink                    bool
+
+	// area is the ink of the line's glyphs together, in whole pixels.
+	area int64
+}
+
+// rasterBudget bounds the glyph masks one render may allocate and rasterize,
+// counted in pixels of ink: a mask is sized from its glyph's bounds, so one
+// large glyph costs memory even on a small image. A glyph may cover four times
+// the image, and a text four glyphs' worth. The budgets have a floor, so that
+// ordinary text fits on a small image, and a ceiling of one largest image, so
+// that no glyph costs more than that, whatever the font size asks for.
+type rasterBudget struct {
+	glyph int64 // the largest ink area of one glyph
+	text  int64 // the largest ink area of one text, its lines together
+}
+
+// minGlyphInk keeps ordinary text on a small image; maxGlyphInk is the ink of
+// the largest image, the most one glyph may ever cover.
+const (
+	minGlyphInk = 512 * 512
+	maxGlyphInk = MaxDimension * MaxDimension
+)
+
+func rasterBudgetFor(width, height int) rasterBudget {
+	glyph := min(max(4*int64(width)*int64(height), minGlyphInk), maxGlyphInk)
+	return rasterBudget{glyph: glyph, text: glyph * 4}
+}
+
+// inkArea is a glyph's ink in whole pixels, each side rounded up.
+func inkArea(b fixed.Rectangle26_6) int64 {
+	w := int64(math.Ceil(float64(b.Max.X-b.Min.X) / 64))
+	h := int64(math.Ceil(float64(b.Max.Y-b.Min.Y) / 64))
+	return w * h
 }
 
 // measureLine mirrors GD's imageftbbox: per-glyph metrics rounded to whole
-// pixels. Every glyph counts for the raster budget, the ones the font does not
-// have included: the engine draws a fallback for those, with the bounds it
-// reports here.
-func measureLine(face font.Face, text string, fontSize float64) glyphMetrics {
-	var m glyphMetrics
+// pixels, placed as imagefttext places them, without kerning. It also follows
+// the pen as [drawMeasured] does, kerning included, to hold the exact ink.
+// Every glyph counts for the raster budget, the ones the font lacks included:
+// the engine draws a fallback for those.
+func measureLine(face font.Face, text string, fontSize float64, budget rasterBudget) glyphMetrics {
+	m := glyphMetrics{minX: math.MaxInt64, minY: math.MaxInt64, maxX: math.MinInt64, maxY: math.MinInt64}
 	limit := glyphLimit(fontSize)
-	m.minX, m.minY, m.maxX, m.maxY = limit, limit, -limit, -limit
-	pen, penF := 0, fixed.I(0)
+	pen, penX := 0, int64(0)
+	prev := rune(-1)
 	for _, r := range text {
+		if prev >= 0 {
+			penX += int64(face.Kern(prev, r))
+		}
 		bounds, advance, ok := face.GlyphBounds(r)
-		if glyphOverBudget(bounds, limit) {
+		if glyphOverBudget(bounds, limit) || inkArea(bounds) > budget.glyph {
 			return glyphMetrics{over: true}
 		}
+		if !ok {
+			continue // nothing is drawn for it, and it does not move the pen
+		}
+		prev = r
 		if bounds.Max.X > bounds.Min.X || bounds.Max.Y > bounds.Min.Y {
-			m.minX, m.maxX = min(m.minX, penF+bounds.Min.X), max(m.maxX, penF+bounds.Max.X)
-			m.minY, m.maxY = min(m.minY, bounds.Min.Y), max(m.maxY, bounds.Max.Y)
+			m.minX, m.maxX = min(m.minX, penX+int64(bounds.Min.X)), max(m.maxX, penX+int64(bounds.Max.X))
+			m.minY, m.maxY = min(m.minY, int64(bounds.Min.Y)), max(m.maxY, int64(bounds.Max.Y))
+			m.ink = true
+			m.area += inkArea(bounds)
 		}
-		if ok {
-			bearing := phpRound(float64(bounds.Min.X) / 64)
-			width := phpRound(float64(bounds.Max.X-bounds.Min.X) / 64)
-			height := phpRound(float64(bounds.Max.Y-bounds.Min.Y) / 64)
-			top := phpRound(float64(bounds.Min.Y) / 64)
-			bottom := phpRound(float64(bounds.Max.Y) / 64)
-			if !m.ok {
-				m.xmin, m.ymin, m.ymax = pen+bearing, top, bottom
-				m.ok = true
-			}
-			m.xmax = pen + bearing + width
-			m.ymin = min(m.ymin, top)
-			m.ymax = max(m.ymax, bottom)
-			m.height = max(m.height, height)
+		bearing := phpRound(float64(bounds.Min.X) / 64)
+		width := phpRound(float64(bounds.Max.X-bounds.Min.X) / 64)
+		height := phpRound(float64(bounds.Max.Y-bounds.Min.Y) / 64)
+		top := phpRound(float64(bounds.Min.Y) / 64)
+		bottom := phpRound(float64(bounds.Max.Y) / 64)
+		if !m.ok {
+			m.xmin, m.ymin, m.ymax = pen+bearing, top, bottom
+			m.ok = true
 		}
+		m.xmax = pen + bearing + width
+		m.ymin = min(m.ymin, top)
+		m.ymax = max(m.ymax, bottom)
+		m.height = max(m.height, height)
 		pen += phpRound(float64(advance) / 64)
-		penF += advance
+		penX += int64(advance)
 	}
 	return m
 }
@@ -161,33 +205,54 @@ func glyphOverBudget(b fixed.Rectangle26_6, limit fixed.Int26_6) bool {
 	return b.Min.X < -limit || b.Max.X > limit || b.Min.Y < -limit || b.Max.Y > limit
 }
 
-func capHeight(face font.Face, fontSize float64) int {
-	if m := measureLine(face, "T", fontSize); m.ok {
-		return m.height
+// capHeight is the height of the capital T, from the font's fallback metrics
+// when it has none.
+func capHeight(face font.Face, fontSize float64, budget rasterBudget) (int, error) {
+	m := measureLine(face, "T", fontSize, budget)
+	if m.over {
+		return 0, fmt.Errorf("%w: a glyph of the font is larger than the raster budget", ErrLimitExceeded)
+	}
+	if m.ok {
+		return m.height, nil
 	}
 	metrics := face.Metrics()
-	return phpRound(float64(metrics.Ascent-metrics.Descent) / 64 * 0.71)
+	return phpRound(float64(metrics.Ascent-metrics.Descent) / 64 * 0.71), nil
 }
 
 // drawInitials places the text like Intervention Image's GD driver with
 // Alignment::CENTER in both directions: the capital-letter box is centered on
-// (width/2, height/2) and each line is centered by its ink extents. A glyph
-// over the raster budget is an error: nothing of the initials is drawn then.
+// (width/2, height/2) and each line is centered by its ink extents. Every line
+// is measured, and the whole text checked against the raster budget, before
+// the first glyph is drawn; over the budget nothing is drawn.
 func drawInitials(img *image.NRGBA, face font.Face, fontSize float64, width, height int, text string, fg color.NRGBA) error {
+	budget := rasterBudgetFor(width, height)
+	capH, err := capHeight(face, fontSize, budget)
+	if err != nil {
+		return err
+	}
 	lines := splitLines(text)
-	capH := capHeight(face, fontSize)
+	measured := make([]glyphMetrics, len(lines))
 	blockWidth := 0
-	for _, line := range lines {
-		m := measureLine(face, line, fontSize)
+	var ink int64
+	for i, line := range lines {
+		m := measureLine(face, line, fontSize, budget)
 		if m.over {
 			return fmt.Errorf("%w: a glyph of the initials is larger than the raster budget", ErrLimitExceeded)
 		}
+		ink += m.area
+		if ink > budget.text {
+			return fmt.Errorf("%w: the initials need more raster work than the budget of %d pixels of ink", ErrLimitExceeded, budget.text)
+		}
+		measured[i] = m
 		if m.ok && m.xmax-m.xmin > blockWidth {
 			blockWidth = m.xmax - m.xmin
 		}
 	}
-	typoLine := measureLine(face, "Hy", fontSize).height
-	leading := phpRound(float64(phpRound(float64(typoLine)*1.25)) * 0.8)
+	typo := measureLine(face, "Hy", fontSize, budget)
+	if typo.over {
+		return fmt.Errorf("%w: a glyph of the font is larger than the raster budget", ErrLimitExceeded)
+	}
+	leading := phpRound(float64(phpRound(float64(typo.height)*1.25)) * 0.8)
 
 	cx, cy := width/2, height/2
 	x0 := phpTrunc(float64(cx) - float64(blockWidth)/2)
@@ -195,7 +260,7 @@ func drawInitials(img *image.NRGBA, face font.Face, fontSize float64, width, hei
 
 	d := &font.Drawer{Dst: img, Src: image.NewUniform(fg), Face: face}
 	for i, line := range lines {
-		m := measureLine(face, line, fontSize)
+		m := measured[i]
 		if !m.ok {
 			continue
 		}
@@ -205,6 +270,25 @@ func drawInitials(img *image.NRGBA, face font.Face, fontSize float64, width, hei
 		d.DrawString(line)
 	}
 	return nil
+}
+
+// drawMeasured draws text glyph by glyph at the pen positions [measureLine]
+// followed: the same kerning, the same advances, added in the same order, so
+// the ink lands where the margins were computed for it.
+func drawMeasured(img *image.NRGBA, face font.Face, text string, originX, originY int64, src *image.Uniform) {
+	pen, prev := int64(0), rune(-1)
+	for _, r := range text {
+		if prev >= 0 {
+			pen += int64(face.Kern(prev, r))
+		}
+		dr, mask, maskp, advance, ok := face.Glyph(fixed.Point26_6{X: fixed.Int26_6(originX + pen), Y: fixed.Int26_6(originY)}, r)
+		if !ok {
+			continue
+		}
+		prev = r
+		draw.DrawMask(img, dr, src, image.Point{}, mask, maskp, draw.Over)
+		pen += int64(advance)
+	}
 }
 
 func splitLines(text string) []string {

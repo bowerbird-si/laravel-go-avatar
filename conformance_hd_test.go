@@ -81,8 +81,8 @@ func TestConformanceExportHelpers(t *testing.T) {
 				t.Errorf("format %s: %v", name, err)
 			}
 		}
-		if _, err := ParseFormat("bmp"); !errors.Is(err, ErrUnsupportedFormat) || !strings.Contains(err.Error(), "bmp") {
-			t.Errorf(`"bmp": %v, want an unsupported-format error that names it`, err)
+		if _, err := ParseFormat("bmp"); !errors.Is(err, ErrUnsupportedFormat) {
+			t.Errorf(`"bmp": %v, want an error that wraps ErrUnsupportedFormat`, err)
 		}
 		if DefaultJPEGQuality != int(value.member("default_options").member("jpg").member("quality").number()) {
 			t.Errorf("the JPEG default quality is %d", DefaultJPEGQuality)

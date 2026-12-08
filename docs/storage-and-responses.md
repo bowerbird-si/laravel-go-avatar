@@ -73,6 +73,13 @@ them changes nothing, as in PHP; a size name that could not be part of a file na
 `CachedKey` and `CachedURL` check the request before an existing file can answer it: an unsupported
 format, or an avatar whose SVG fails its safety check, is an error.
 
+Every call creates or places everything it can before the first file, and returns the files it wrote
+together with an error that stops it midway. When the storage directory is over its cap after a
+write, a cleanup runs; a file of that call which it removes is an error that wraps
+`avatar.ErrLimitExceeded`, so a result without an error names a file that is on the disk. Exports
+count for the cap when the export directory overlaps the storage directory, as both are `avatars` by
+default.
+
 The name part of a stored file keeps letters, digits, `-` and `_` and replaces every other byte with
 `_`, at most 100 of them, so `Jane Doe` becomes `Jane_Doe`. PHP adds the date to the name; here it is
 left out, so an avatar stored today and tomorrow is one file.
@@ -80,6 +87,10 @@ left out, so an avatar stored today and tomorrow is one file.
 `CachedOrStore` keeps the location for seven days by default. A hit checks that the file exists and
 reads its size, and resolves the URL for the request. The location can only name the file this very
 request would store; a cached location whose file is gone makes it store the avatar again.
+
+A stored SVG is read back before `CachedKey`, `CachedURL` or `CachedOrStore` answers it, and must hold
+the avatar's own markup; one that does not is an error that wraps `avatar.ErrUnsafeSVG`. Raster files
+are not read back.
 
 ## Cleanup and statistics
 
@@ -101,6 +112,9 @@ request would store; a cached location whose file is gone makes it store the ava
 A cap of zero or less means no cap. `Cleanup` and `CleanupAge` take the same lock in the cache store;
 while another cleanup holds it, they return `laravelavatar.ErrCleanupInProgress`. The lock lasts ten
 minutes and is not renewed.
+
+`Cleanup`, `CleanupAge` and `Stats` see only files with a name this package gives its own files; any
+other file in the directory is left alone and not counted. A max age of zero or less removes nothing.
 
 ## Reports
 

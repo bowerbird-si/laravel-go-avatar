@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path"
 	"strings"
 	"time"
@@ -85,23 +87,47 @@ func (s *Store) key(dir, name string) (string, error) {
 	return p, nil
 }
 
-// write encodes a to p on the disk, creating the directory first.
-func (s *Store) write(ctx context.Context, disk *storage.Disk, a avatar.Avatar, format avatar.Format, p string, opts []avatar.EncodeOption) (Stored, error) {
+// hidePath returns err with the path of a filesystem error replaced, so that
+// a file name built from a name is not repeated in it. The cause stays
+// wrapped: errors.Is and errors.As still find it.
+func hidePath(err error) error {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		hidden := *pathErr
+		hidden.Path = "<file>"
+		return &hidden
+	}
+	var linkErr *os.LinkError
+	if errors.As(err, &linkErr) {
+		hidden := *linkErr
+		hidden.Old, hidden.New = "<file>", "<file>"
+		return &hidden
+	}
+	return err
+}
+
+// store encodes a to p on the disk, creating the directory first. The result
+// carries no URL yet: withURL adds it.
+func (s *Store) store(ctx context.Context, disk *storage.Disk, a avatar.Avatar, format avatar.Format, p string, opts []avatar.EncodeOption) (Stored, error) {
 	data, err := s.encode(ctx, a, format, opts)
 	if err != nil {
 		return Stored{}, err
 	}
 	if err := disk.MakeDirectory(ctx, path.Dir(p)); err != nil {
-		return Stored{}, err
+		return Stored{}, hidePath(err)
 	}
 	if err := disk.Put(ctx, p, data); err != nil {
-		return Stored{}, err
+		return Stored{}, hidePath(err)
 	}
-	url, err := publicURL(ctx, disk, p)
-	if err != nil {
-		return Stored{}, err
-	}
-	return Stored{Path: p, URL: url, Hash: a.ContentHash(), Bytes: int64(len(data))}, nil
+	return Stored{Path: p, Hash: a.ContentHash(), Bytes: int64(len(data))}, nil
+}
+
+// withURL adds the public URL to a stored file: "" on a disk without public
+// URLs, and an error when the disk cannot give one.
+func withURL(ctx context.Context, disk *storage.Disk, st Stored) (Stored, error) {
+	url, err := publicURL(ctx, disk, st.Path)
+	st.URL = url
+	return st, hidePath(err)
 }
 
 // resize returns a at a responsive size by name. An empty size, or one that is
@@ -143,7 +169,11 @@ func (s *Store) sizeSuffix(size string) string {
 // StorageOptimization::storeOptimized. The file id covers everything the file
 // holds, so the same avatar with the same options always maps to the same file,
 // and another styling or another encode option to another. When the directory
-// then exceeds its cap, a cleanup runs.
+// then exceeds its cap, a cleanup runs, and a file of this call that the
+// cleanup removes is an error that wraps [avatar.ErrLimitExceeded]: a
+// [Stored] without an error was on the disk when the call returned. An error
+// after the file was written, such as a URL the disk cannot give, comes with
+// the [Stored].
 func (s *Store) Put(ctx context.Context, a avatar.Avatar, format avatar.Format, opts ...avatar.EncodeOption) (Stored, error) {
 	p, err := s.storedPath(a, format, opts)
 	if err != nil {
@@ -153,11 +183,13 @@ func (s *Store) Put(ctx context.Context, a avatar.Avatar, format avatar.Format, 
 	if err != nil {
 		return Stored{}, err
 	}
-	st, err := s.write(ctx, disk, a, format, p, opts)
+	st, err := s.store(ctx, disk, a, format, p, opts)
 	if err != nil {
 		return Stored{}, err
 	}
-	return st, s.keepWithinQuota(ctx, disk)
+	_, quotaErr := s.enforceQuota(ctx, disk, []string{p})
+	st, urlErr := withURL(ctx, disk, st)
+	return st, errors.Join(quotaErr, urlErr)
 }
 
 // storedPath is where a is stored in the storage directory.
@@ -169,21 +201,104 @@ func (s *Store) storedPath(a avatar.Avatar, format avatar.Format, opts []avatar.
 	return s.key(s.svc.settings.directory, storageName(a.Name())+"_"+id+"."+format.Extension())
 }
 
-// keepWithinQuota runs a cleanup when the storage directory is over its cap.
-func (s *Store) keepWithinQuota(ctx context.Context, disk *storage.Disk) error {
-	if s.svc.settings.maxBytes <= 0 {
-		return nil
+// cleanupTimeout bounds the cleanup a write starts. It runs under a context of
+// its own, so it finishes when the request is cancelled.
+const cleanupTimeout = 30 * time.Second
+
+// enforceQuota runs a cleanup when the storage directory is over its cap, and
+// reports which of the just-written files it removed. Without a cap, or under
+// it, nothing happens. A cleanup that failed and a removed file are both
+// reported.
+func (s *Store) enforceQuota(ctx context.Context, disk *storage.Disk, written []string) ([]string, error) {
+	if s.svc.settings.maxBytes <= 0 || len(written) == 0 {
+		return nil, nil
 	}
 	total, err := s.totalBytes(ctx, disk)
 	if err != nil {
-		return err
+		return nil, hidePath(err)
 	}
-	if total > s.svc.settings.maxBytes {
-		if _, err := s.cleanup(ctx, disk); err != nil {
-			return err
+	if total <= s.svc.settings.maxBytes {
+		return nil, nil
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	_, cleanupErr := s.cleanup(cleanupCtx, disk)
+	var gone []string
+	for _, p := range written {
+		exists, err := disk.Exists(ctx, p)
+		if err != nil {
+			return gone, errors.Join(cleanupErr, hidePath(err))
+		}
+		if !exists {
+			gone = append(gone, p)
 		}
 	}
-	return nil
+	if len(gone) > 0 {
+		cleanupErr = errors.Join(cleanupErr, fmt.Errorf("%w: the storage cap removed %d of the %d files just written; raise the cap or store smaller files", avatar.ErrLimitExceeded, len(gone), len(written)))
+	}
+	return gone, cleanupErr
+}
+
+// finish completes a batch that wrote items, with err set when a write failed
+// halfway. When capped is set, the cap is enforced for the files written, and
+// the items whose files it removed are dropped and reported. Then the public
+// URLs are added. It returns the items whose files are on the disk, with every
+// error joined.
+func (s *Store) finish(ctx context.Context, disk *storage.Disk, items []BatchItem, err error, capped bool) ([]BatchItem, error) {
+	if len(items) == 0 {
+		return items, err
+	}
+	var quotaErr error
+	if capped {
+		var gone []string
+		gone, quotaErr = s.enforceQuota(ctx, disk, pathsOf(items))
+		if len(gone) > 0 {
+			removed := make(map[string]bool, len(gone))
+			for _, p := range gone {
+				removed[p] = true
+			}
+			kept := items[:0]
+			for _, it := range items {
+				if !removed[it.Stored.Path] {
+					kept = append(kept, it)
+				}
+			}
+			items = kept
+		}
+	}
+	var urlErr error
+	items, urlErr = withURLs(ctx, disk, items)
+	return items, errors.Join(err, quotaErr, urlErr)
+}
+
+// pathsOf lists the files of a batch's items.
+func pathsOf(items []BatchItem) []string {
+	paths := make([]string, len(items))
+	for i, it := range items {
+		paths[i] = it.Stored.Path
+	}
+	return paths
+}
+
+// withURLs adds the public URL to every item. It returns the items, with the
+// URLs it reached, and the error of the first file the disk could not give one.
+func withURLs(ctx context.Context, disk *storage.Disk, items []BatchItem) ([]BatchItem, error) {
+	for i := range items {
+		st, err := withURL(ctx, disk, items[i].Stored)
+		items[i].Stored = st
+		if err != nil {
+			return items, fmt.Errorf("avatar: file %d of the batch: %w", i+1, err)
+		}
+	}
+	return items, nil
+}
+
+// shareDirectories reports whether the export directory and the storage
+// directory overlap, one holding the other or both the same: a file written to
+// one then counts for the other's cap.
+func (s *Store) shareDirectories() bool {
+	storageDir, exportDir := path.Clean(s.svc.settings.directory), path.Clean(s.svc.settings.exportDir)
+	return storageDir == exportDir || strings.HasPrefix(storageDir, exportDir+"/") || strings.HasPrefix(exportDir, storageDir+"/")
 }
 
 // storageName is the name part of PHP's
@@ -211,8 +326,10 @@ type BatchItem struct {
 }
 
 // PutBatch stores one avatar per name, like [Store.Put]. A repeated name is
-// stored once. Every name is checked before the first file is written, and the
-// storage cap holds after a batch that stops halfway, too.
+// stored once. Every avatar is created before the first file is written, so a
+// name that cannot be an avatar fails the batch before any file. An error
+// that stops the batch midway comes with the files stored before it, and the
+// storage cap holds for them.
 func (s *Store) PutBatch(ctx context.Context, names []string, format avatar.Format, opts ...avatar.EncodeOption) ([]BatchItem, error) {
 	disk, err := s.svc.disk(ctx)
 	if err != nil {
@@ -223,22 +340,16 @@ func (s *Store) PutBatch(ctx context.Context, names []string, format avatar.Form
 		if err != nil {
 			return Stored{}, err
 		}
-		return s.write(ctx, disk, a, format, p, opts)
+		return s.store(ctx, disk, a, format, p, opts)
 	})
-	var quotaErr error
-	if len(items) > 0 {
-		quotaErr = s.keepWithinQuota(ctx, disk)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return items, quotaErr
+	return s.finish(ctx, disk, items, err, true)
 }
 
 // each creates an avatar for every distinct name, at most [avatar.MaxBatchSize]
-// of them, and stores each with one. Every name is checked before the first is
-// written, so a name that cannot be an avatar fails the batch before any file.
-// An error that stops the batch midway comes with the files stored before it.
+// of them, all before it stores any with one. A name that cannot be an avatar
+// fails the batch before any file. An error that stops the batch midway comes
+// with the files stored before it; no error of the package carries a name or
+// a path with one.
 func (s *Store) each(ctx context.Context, names []string, one func(context.Context, avatar.Avatar) (Stored, error)) ([]BatchItem, error) {
 	if len(names) > avatar.MaxBatchSize {
 		return nil, fmt.Errorf("%w: %d names, the limit is %d", avatar.ErrLimitExceeded, len(names), avatar.MaxBatchSize)
@@ -248,8 +359,13 @@ func (s *Store) each(ctx context.Context, names []string, one func(context.Conte
 			return nil, fmt.Errorf("%w: name %d of the batch has %d bytes, the limit is %d", avatar.ErrLimitExceeded, i+1, len(name), avatar.MaxNameBytes)
 		}
 	}
-	items := make([]BatchItem, 0, len(names))
+	type pending struct {
+		name  string
+		index int
+		a     avatar.Avatar
+	}
 	seen := make(map[string]bool, len(names))
+	queue := make([]pending, 0, len(names))
 	for i, name := range names {
 		if seen[name] {
 			continue
@@ -257,13 +373,17 @@ func (s *Store) each(ctx context.Context, names []string, one func(context.Conte
 		seen[name] = true
 		a, err := s.svc.base.Create(name)
 		if err != nil {
-			return items, err
+			return nil, fmt.Errorf("avatar: name %d of the batch: %w", i+1, err)
 		}
-		st, err := one(ctx, a)
+		queue = append(queue, pending{name: name, index: i + 1, a: a})
+	}
+	items := make([]BatchItem, 0, len(queue))
+	for _, p := range queue {
+		st, err := one(ctx, p.a)
 		if err != nil {
-			return items, fmt.Errorf("avatar: name %d of the batch: %w", i+1, err)
+			return items, fmt.Errorf("avatar: name %d of the batch: %w", p.index, hidePath(err))
 		}
-		items = append(items, BatchItem{Name: name, Stored: st})
+		items = append(items, BatchItem{Name: p.name, Stored: st})
 	}
 	return items, nil
 }
@@ -273,7 +393,11 @@ func (s *Store) each(ctx context.Context, names []string, one func(context.Conte
 // so a second call finds the first call's file. PHP's
 // HDAvatarResponse::getCachedUrl (#214). The request is checked before an
 // existing file can answer it: an unsupported format or a size name that could
-// not be part of a file name is an error, and an SVG must pass its safety check.
+// not be part of a file name is an error, and an SVG must pass its safety
+// check. A stored SVG is read back and must hold the avatar's own markup;
+// rasters are not read back. When the export directory lies in the capped
+// storage directory, the cap holds for the write, and a file it removes at
+// once is an error.
 func (s *Store) CachedKey(ctx context.Context, a avatar.Avatar, format avatar.Format, size string) (string, error) {
 	if !supported(format) {
 		return "", fmt.Errorf("%w: %d", avatar.ErrUnsupportedFormat, format)
@@ -297,10 +421,41 @@ func (s *Store) CachedKey(ctx context.Context, a avatar.Avatar, format avatar.Fo
 	}
 	exists, err := disk.Exists(ctx, p)
 	if err != nil || exists {
-		return p, err
+		if exists && format == avatar.SVGFormat {
+			if err := checkStoredSVG(ctx, disk, p, a); err != nil {
+				return "", err
+			}
+		}
+		return p, hidePath(err)
 	}
-	_, err = s.write(ctx, disk, a, format, p, nil)
-	return p, err
+	if _, err := s.store(ctx, disk, a, format, p, nil); err != nil {
+		return "", err
+	}
+	if s.shareDirectories() {
+		if _, err := s.enforceQuota(ctx, disk, []string{p}); err != nil {
+			return "", err
+		}
+	}
+	return p, nil
+}
+
+// checkStoredSVG reads a stored SVG back and refuses it when its bytes are not
+// the avatar's own markup, as a file replaced on the disk is not. Raster files
+// are not read back: they cannot carry a script, and comparing their bytes
+// would need a render.
+func checkStoredSVG(ctx context.Context, disk *storage.Disk, p string, a avatar.Avatar) error {
+	expected := []byte(a.SVG())
+	data, err := disk.GetWithLimit(ctx, p, int64(len(expected))+1)
+	if errors.Is(err, storage.ErrTooLarge) {
+		err, data = nil, nil // larger than the avatar's markup: not that markup
+	}
+	if err != nil {
+		return fmt.Errorf("avatar: reading the stored file: %w", hidePath(err))
+	}
+	if !bytes.Equal(data, expected) {
+		return fmt.Errorf("%w: the stored file does not hold this avatar's SVG; delete it to have it written again", avatar.ErrUnsafeSVG)
+	}
+	return nil
 }
 
 // exportPath is where a is stored in the export directory for a size name.
@@ -331,7 +486,8 @@ func (s *Store) CachedURL(ctx context.Context, a avatar.Avatar, format avatar.Fo
 // the URL lifetime, PHP's StorageOptimization::getCachedOrGenerate. The cache
 // key and the file name both come from the file id, so a hit can only name the
 // file this very request would store. A cached location whose file is gone
-// makes it store the avatar again.
+// makes it store the avatar again, and a stored SVG is read back before it
+// answers, as for [Store.CachedKey]. The contract of [Store.Put] holds.
 func (s *Store) CachedOrStore(ctx context.Context, a avatar.Avatar, format avatar.Format, opts ...avatar.EncodeOption) (Stored, error) {
 	p, err := s.storedPath(a, format, opts)
 	if err != nil {
@@ -351,37 +507,43 @@ func (s *Store) CachedOrStore(ctx context.Context, a avatar.Avatar, format avata
 		found = false
 	}
 	if found && cached == p {
-		if st, ok, err := s.stored(ctx, p, a); err != nil || ok {
+		if st, ok, err := s.stored(ctx, p, a, format); err != nil || ok {
 			return st, err
 		}
 	}
 	st, err := s.Put(ctx, a, format, opts...)
 	if err != nil {
-		return Stored{}, err
+		return st, err
 	}
 	if err := c.Put(ctx, key, st.Path, s.svc.settings.urlTTL); err != nil {
-		return Stored{}, err
+		return st, err
 	}
 	return st, nil
 }
 
-// stored describes a file that exists on the disk, with ok false when it is gone.
-func (s *Store) stored(ctx context.Context, p string, a avatar.Avatar) (st Stored, ok bool, err error) {
+// stored describes a file that exists on the disk, with ok false when it is
+// gone. An SVG must hold the avatar's own markup.
+func (s *Store) stored(ctx context.Context, p string, a avatar.Avatar, format avatar.Format) (st Stored, ok bool, err error) {
 	disk, err := s.svc.disk(ctx)
 	if err != nil {
 		return Stored{}, false, err
 	}
 	exists, err := disk.Exists(ctx, p)
 	if err != nil || !exists {
-		return Stored{}, false, err
+		return Stored{}, false, hidePath(err)
+	}
+	if format == avatar.SVGFormat {
+		if err := checkStoredSVG(ctx, disk, p, a); err != nil {
+			return Stored{}, false, err
+		}
 	}
 	size, err := disk.Size(ctx, p)
 	if err != nil {
-		return Stored{}, false, err
+		return Stored{}, false, hidePath(err)
 	}
 	url, err := publicURL(ctx, disk, p)
 	if err != nil {
-		return Stored{}, false, err
+		return Stored{}, false, hidePath(err)
 	}
 	return Stored{Path: p, URL: url, Hash: a.ContentHash(), Bytes: size}, true, nil
 }
@@ -396,7 +558,10 @@ func (s *Store) locationKey(p string) string {
 // BatchExport stores every name at the responsive size in the export
 // directory, under the stable name [Store.CachedKey] uses,
 // <file id>_<size>.<ext>, so both share one file per avatar and size.
-// It is PHP's HDAvatarResponse::batchExport, without its timestamp.
+// It is PHP's HDAvatarResponse::batchExport, without its timestamp. Every
+// avatar is created before the first file is written. An error that stops the
+// batch midway comes with the files stored before it. When the export
+// directory lies in the capped storage directory, the cap holds for them.
 func (s *Store) BatchExport(ctx context.Context, names []string, format avatar.Format, size string, opts ...avatar.EncodeOption) ([]BatchItem, error) {
 	if !supported(format) {
 		return nil, fmt.Errorf("%w: %d", avatar.ErrUnsupportedFormat, format)
@@ -408,7 +573,7 @@ func (s *Store) BatchExport(ctx context.Context, names []string, format avatar.F
 	if err != nil {
 		return nil, err
 	}
-	return s.each(ctx, names, func(ctx context.Context, a avatar.Avatar) (Stored, error) {
+	items, err := s.each(ctx, names, func(ctx context.Context, a avatar.Avatar) (Stored, error) {
 		a, err := s.resize(a, size)
 		if err != nil {
 			return Stored{}, err
@@ -417,19 +582,31 @@ func (s *Store) BatchExport(ctx context.Context, names []string, format avatar.F
 		if err != nil {
 			return Stored{}, err
 		}
-		return s.write(ctx, disk, a, format, p, opts)
+		return s.store(ctx, disk, a, format, p, opts)
 	})
+	return s.finish(ctx, disk, items, err, s.shareDirectories())
 }
 
 // ExportResponsive stores a once per responsive size, as
 // <file id>_<size>.<ext> in the export directory, PHP's
-// HDAvatarResponse::exportResponsive.
+// HDAvatarResponse::exportResponsive. Every size is placed before the first
+// file is written. An error that stops it midway comes with the files stored
+// before it. When the export directory lies in the capped storage directory,
+// the cap holds for them.
 func (s *Store) ExportResponsive(ctx context.Context, a avatar.Avatar, format avatar.Format, opts ...avatar.EncodeOption) (map[string]Stored, error) {
+	if !supported(format) {
+		return nil, fmt.Errorf("%w: %d", avatar.ErrUnsupportedFormat, format)
+	}
 	disk, err := s.svc.disk(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]Stored{}
+	type placement struct {
+		size string
+		a    avatar.Avatar
+		p    string
+	}
+	placements := make([]placement, 0, len(s.svc.settings.sizes))
 	for _, size := range s.svc.settings.sizes {
 		resized, err := a.Resize(size)
 		if err != nil {
@@ -439,23 +616,38 @@ func (s *Store) ExportResponsive(ctx context.Context, a avatar.Avatar, format av
 		if err != nil {
 			return nil, err
 		}
-		st, err := s.write(ctx, disk, resized, format, p, opts)
-		if err != nil {
-			return nil, err
-		}
-		out[size.Name] = st
+		placements = append(placements, placement{size: size.Name, a: resized, p: p})
 	}
-	return out, nil
+	out := map[string]Stored{}
+	items := make([]BatchItem, 0, len(placements))
+	for _, pl := range placements {
+		st, err := s.store(ctx, disk, pl.a, format, pl.p, opts)
+		if err != nil {
+			return out, fmt.Errorf("avatar: size %s: %w", pl.size, hidePath(err))
+		}
+		out[pl.size] = st
+		items = append(items, BatchItem{Name: pl.size, Stored: st})
+	}
+	items, err = s.finish(ctx, disk, items, nil, s.shareDirectories())
+	out = map[string]Stored{}
+	for _, it := range items {
+		out[it.Name] = it.Stored
+	}
+	return out, err
 }
 
 // ExportAllFormats stores a in PNG, JPEG and WebP, PHP's
-// HDAvatar::exportAllFormats.
+// HDAvatar::exportAllFormats. An error that stops it midway comes with the
+// formats stored before it.
 func (s *Store) ExportAllFormats(ctx context.Context, a avatar.Avatar, opts ...avatar.EncodeOption) (map[avatar.Format]Stored, error) {
 	out := map[avatar.Format]Stored{}
 	for _, format := range []avatar.Format{avatar.PNGFormat, avatar.JPEGFormat, avatar.WebPFormat} {
 		st, err := s.Put(ctx, a, format, opts...)
 		if err != nil {
-			return nil, err
+			if st.Path != "" {
+				out[format] = st
+			}
+			return out, err
 		}
 		out[format] = st
 	}
@@ -483,30 +675,32 @@ type ExportResult struct {
 
 // CreateAndExport stores the avatar for name and once per responsive size,
 // PHP's HDAvatar::createAndExport. Unlike PHP it leaves the base avatar's
-// dimensions alone.
+// dimensions alone. An error that stops it midway comes with what was stored
+// before it.
 func (s *Store) CreateAndExport(ctx context.Context, name string, format avatar.Format, opts ...avatar.EncodeOption) (ExportResult, error) {
+	if !supported(format) {
+		return ExportResult{}, fmt.Errorf("%w: %d", avatar.ErrUnsupportedFormat, format)
+	}
 	a, err := s.svc.base.Create(name)
 	if err != nil {
 		return ExportResult{}, err
 	}
-	st, err := s.Put(ctx, a, format, opts...)
-	if err != nil {
-		return ExportResult{}, err
-	}
-	responsive, err := s.ExportResponsive(ctx, a, format, opts...)
-	if err != nil {
-		return ExportResult{}, err
-	}
-	return ExportResult{
-		Name:       name,
-		Format:     format,
-		Stored:     st,
-		Responsive: responsive,
+	result := ExportResult{
+		Name:   name,
+		Format: format,
 		Metadata: ExportMetadata{
 			Width: a.Width(), Height: a.Height(), FontSize: a.FontSize(),
 			Background: a.Background(), Foreground: a.Foreground(), Hash: a.ContentHash(),
 		},
-	}, nil
+	}
+	st, err := s.Put(ctx, a, format, opts...)
+	result.Stored = st
+	if err != nil {
+		return result, err
+	}
+	responsive, err := s.ExportResponsive(ctx, a, format, opts...)
+	result.Responsive = responsive
+	return result, err
 }
 
 // BatchExportResult is what [Store.BatchCreateAndExport] returns.
@@ -519,31 +713,27 @@ type BatchExportResult struct {
 }
 
 // BatchCreateAndExport is [Store.CreateAndExport] for every name. An empty
-// batch is allowed, and so is a repeated name, which is exported once.
+// batch is allowed, and so is a repeated name, which is exported once. An
+// error that stops it midway comes with the results stored before it.
 func (s *Store) BatchCreateAndExport(ctx context.Context, names []string, format avatar.Format, opts ...avatar.EncodeOption) (BatchExportResult, error) {
 	start := s.svc.settings.clock()
 	results := map[string]ExportResult{}
 	items, err := s.each(ctx, names, func(ctx context.Context, a avatar.Avatar) (Stored, error) {
 		result, err := s.CreateAndExport(ctx, a.Name(), format, opts...)
-		if err != nil {
-			return Stored{}, err
-		}
 		results[a.Name()] = result
-		return result.Stored, nil
+		return result.Stored, err
 	})
-	if err != nil {
-		return BatchExportResult{}, err
-	}
 	elapsed := s.svc.settings.clock().Sub(start)
 	out := BatchExportResult{Avatars: results, ProcessingTime: elapsed, Format: format, At: s.svc.settings.clock()}
 	if len(items) > 0 {
 		out.AverageTimePerAvatar = elapsed / time.Duration(len(items))
 	}
-	return out, nil
+	return out, err
 }
 
 // CreateSpriteSheet stores a horizontal strip of the variations for name, as
-// <sanitized name>_sprite.<ext>, PHP's HDAvatar::createSpriteSheet.
+// <sanitized name>_sprite.<ext>, PHP's HDAvatar::createSpriteSheet. When the
+// export directory lies in the capped storage directory, the cap holds for it.
 func (s *Store) CreateSpriteSheet(ctx context.Context, name string, variations []avatar.Avatar, format avatar.Format) (Stored, error) {
 	var buf bytes.Buffer
 	err := s.svc.render(ctx, func() error {
@@ -565,14 +755,16 @@ func (s *Store) CreateSpriteSheet(ctx context.Context, name string, variations [
 		return Stored{}, err
 	}
 	if err := disk.MakeDirectory(ctx, s.svc.settings.exportDir); err != nil {
-		return Stored{}, err
+		return Stored{}, hidePath(err)
 	}
 	if err := disk.Put(ctx, p, buf.Bytes()); err != nil {
-		return Stored{}, err
+		return Stored{}, hidePath(err)
 	}
-	url, err := publicURL(ctx, disk, p)
-	if err != nil {
-		return Stored{}, err
+	st := Stored{Path: p, Bytes: int64(buf.Len())}
+	if s.shareDirectories() {
+		if _, err := s.enforceQuota(ctx, disk, []string{p}); err != nil {
+			return st, err
+		}
 	}
-	return Stored{Path: p, URL: url, Bytes: int64(buf.Len())}, nil
+	return withURL(ctx, disk, st)
 }

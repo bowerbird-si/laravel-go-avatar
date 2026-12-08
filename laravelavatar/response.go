@@ -168,14 +168,28 @@ func newResponse(now, lastModified time.Time, set responseSettings, format avata
 
 // etagMatches reports whether an If-None-Match header lists etag. The
 // comparison is weak, as RFC 9110 defines it: a "W/" prefix is ignored on
-// either side, and "*" matches every ETag.
+// either side. The header is read as a list of entity tags, each a quoted
+// string in which a comma is just a character; "*" matches only when it
+// stands alone.
 func etagMatches(header, etag string) bool {
 	strong := func(tag string) string { return strings.TrimPrefix(tag, "W/") }
-	for _, candidate := range strings.Split(header, ",") {
-		candidate = strings.TrimSpace(candidate)
-		if candidate == "*" || strong(candidate) == strong(etag) {
+	for rest := strings.TrimSpace(header); rest != ""; {
+		if rest == "*" {
 			return true
 		}
+		quoted := strong(rest)
+		if len(quoted) == 0 || quoted[0] != '"' {
+			return false
+		}
+		end := strings.IndexByte(quoted[1:], '"')
+		if end < 0 {
+			return false
+		}
+		tag := quoted[:end+2]
+		if tag == strong(etag) {
+			return true
+		}
+		rest = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(quoted[end+2:]), ","))
 	}
 	return false
 }

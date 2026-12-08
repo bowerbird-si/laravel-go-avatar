@@ -80,7 +80,7 @@ func (s *Store) fileID(a avatar.Avatar, format avatar.Format, opts []avatar.Enco
 func (s *Store) key(dir, name string) (string, error) {
 	p := path.Join(dir, name)
 	if !strings.HasPrefix(p, dir+"/") {
-		return "", fmt.Errorf("%w: %q does not name a file inside %q", avatar.ErrInvalidOption, name, dir)
+		return "", fmt.Errorf("%w: the name does not name a file inside the directory", avatar.ErrInvalidOption)
 	}
 	return p, nil
 }
@@ -108,8 +108,8 @@ func (s *Store) write(ctx context.Context, disk *storage.Disk, a avatar.Avatar, 
 // no responsive size, changes nothing, as in PHP. A size name that could not
 // be part of a file name is an error, as is an unsupported format.
 func (s *Store) resize(a avatar.Avatar, size string) (avatar.Avatar, error) {
-	if size != "" && !avatar.ValidSizeName(size) {
-		return avatar.Avatar{}, fmt.Errorf("%w: size %q must be 1..64 letters, digits, '-' or '_'", avatar.ErrInvalidOption, size)
+	if err := checkSize(size); err != nil {
+		return avatar.Avatar{}, err
 	}
 	for _, known := range s.svc.settings.sizes {
 		if known.Name == size {
@@ -117,6 +117,14 @@ func (s *Store) resize(a avatar.Avatar, size string) (avatar.Avatar, error) {
 		}
 	}
 	return a, nil
+}
+
+// checkSize refuses a size name that could not be part of a file name.
+func checkSize(size string) error {
+	if size != "" && !avatar.ValidSizeName(size) {
+		return fmt.Errorf("%w: a size name must be 1..64 letters, digits, '-' or '_'; give the size by its configured name", avatar.ErrInvalidOption)
+	}
+	return nil
 }
 
 // supported reports whether format is one the encoders know.
@@ -203,7 +211,8 @@ type BatchItem struct {
 }
 
 // PutBatch stores one avatar per name, like [Store.Put]. A repeated name is
-// stored once.
+// stored once. Every name is checked before the first file is written, and the
+// storage cap holds after a batch that stops halfway, too.
 func (s *Store) PutBatch(ctx context.Context, names []string, format avatar.Format, opts ...avatar.EncodeOption) ([]BatchItem, error) {
 	disk, err := s.svc.disk(ctx)
 	if err != nil {
@@ -216,33 +225,43 @@ func (s *Store) PutBatch(ctx context.Context, names []string, format avatar.Form
 		}
 		return s.write(ctx, disk, a, format, p, opts)
 	})
+	var quotaErr error
+	if len(items) > 0 {
+		quotaErr = s.keepWithinQuota(ctx, disk)
+	}
 	if err != nil {
 		return nil, err
 	}
-	return items, s.keepWithinQuota(ctx, disk)
+	return items, quotaErr
 }
 
 // each creates an avatar for every distinct name, at most [avatar.MaxBatchSize]
-// of them, and stores each with one. A name that fails stops the batch; the
-// files stored before it stay.
+// of them, and stores each with one. Every name is checked before the first is
+// written, so a name that cannot be an avatar fails the batch before any file.
+// An error that stops the batch midway comes with the files stored before it.
 func (s *Store) each(ctx context.Context, names []string, one func(context.Context, avatar.Avatar) (Stored, error)) ([]BatchItem, error) {
 	if len(names) > avatar.MaxBatchSize {
 		return nil, fmt.Errorf("%w: %d names, the limit is %d", avatar.ErrLimitExceeded, len(names), avatar.MaxBatchSize)
 	}
+	for i, name := range names {
+		if len(name) > avatar.MaxNameBytes {
+			return nil, fmt.Errorf("%w: name %d of the batch has %d bytes, the limit is %d", avatar.ErrLimitExceeded, i+1, len(name), avatar.MaxNameBytes)
+		}
+	}
 	items := make([]BatchItem, 0, len(names))
 	seen := make(map[string]bool, len(names))
-	for _, name := range names {
+	for i, name := range names {
 		if seen[name] {
 			continue
 		}
 		seen[name] = true
 		a, err := s.svc.base.Create(name)
 		if err != nil {
-			return nil, err
+			return items, err
 		}
 		st, err := one(ctx, a)
 		if err != nil {
-			return nil, fmt.Errorf("avatar: name %d of the batch: %w", len(items)+1, err)
+			return items, fmt.Errorf("avatar: name %d of the batch: %w", i+1, err)
 		}
 		items = append(items, BatchItem{Name: name, Stored: st})
 	}
@@ -253,9 +272,8 @@ func (s *Store) each(ctx context.Context, names []string, one func(context.Conte
 // <file id>_<size>.<ext> in the export directory, written when it is missing,
 // so a second call finds the first call's file. PHP's
 // HDAvatarResponse::getCachedUrl (#214). The request is checked before an
-// existing file can answer it: an unsupported format, a size name that could
-// not be part of a file name, or an avatar whose SVG fails its safety check
-// is an error.
+// existing file can answer it: an unsupported format or a size name that could
+// not be part of a file name is an error, and an SVG must pass its safety check.
 func (s *Store) CachedKey(ctx context.Context, a avatar.Avatar, format avatar.Format, size string) (string, error) {
 	if !supported(format) {
 		return "", fmt.Errorf("%w: %d", avatar.ErrUnsupportedFormat, format)
@@ -264,8 +282,10 @@ func (s *Store) CachedKey(ctx context.Context, a avatar.Avatar, format avatar.Fo
 	if err != nil {
 		return "", err
 	}
-	if err := a.ValidateSafeSVG(); err != nil {
-		return "", err
+	if format == avatar.SVGFormat {
+		if err := a.ValidateSafeSVG(); err != nil {
+			return "", err
+		}
 	}
 	p, err := s.exportPath(a, format, size, nil)
 	if err != nil {
@@ -378,6 +398,12 @@ func (s *Store) locationKey(p string) string {
 // <file id>_<size>.<ext>, so both share one file per avatar and size.
 // It is PHP's HDAvatarResponse::batchExport, without its timestamp.
 func (s *Store) BatchExport(ctx context.Context, names []string, format avatar.Format, size string, opts ...avatar.EncodeOption) ([]BatchItem, error) {
+	if !supported(format) {
+		return nil, fmt.Errorf("%w: %d", avatar.ErrUnsupportedFormat, format)
+	}
+	if err := checkSize(size); err != nil {
+		return nil, err
+	}
 	disk, err := s.svc.disk(ctx)
 	if err != nil {
 		return nil, err

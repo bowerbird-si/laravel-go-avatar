@@ -2,6 +2,7 @@ package laravelavatar
 
 import (
 	"bytes"
+	"compress/zlib"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"strings"
 
 	"github.com/bowerbird-si/laravel-go-avatar"
@@ -97,36 +99,83 @@ func validPNGDataURI(s string) bool {
 	return err == nil && intactPNG(raw)
 }
 
-// intactPNG reports whether raw is a complete PNG file: every chunk is well
-// formed and has its CRC, the first is an IHDR with a size the renderer can
-// produce, and the last is IEND. The pixels are not decoded.
+// intactPNG reports whether raw is a complete PNG file of the kind Base64
+// writes, and one that decodes: the signature; chunks that are each well
+// formed with their CRC, an IHDR of 13 bytes first, a size the renderer can
+// produce, 8-bit RGB or RGBA without interlacing, then image data and nothing
+// it but IEND, which is last; and a zlib stream that inflates to exactly the
+// bytes the image needs. The inflate is bounded by that size, so a crafted
+// entry cannot make it run long or allocate much.
 func intactPNG(raw []byte) bool {
 	if !bytes.HasPrefix(raw, pngSignature) {
 		return false
 	}
 	d := raw[len(pngSignature):]
-	for chunks := 0; ; chunks++ {
+	var idat [][]byte
+	var rawSize int64
+	ended := false
+	for len(d) > 0 {
 		if len(d) < 12 {
-			return false // no IEND
+			return false // a chunk cut short, or no IEND
 		}
-		length := binary.BigEndian.Uint32(d)
-		if uint64(length) > uint64(len(d)-12) {
+		length := int(binary.BigEndian.Uint32(d))
+		if length > len(d)-12 {
 			return false
 		}
+		body := d[8 : 8+length]
 		if crc32.ChecksumIEEE(d[4:8+length]) != binary.BigEndian.Uint32(d[8+length:]) {
 			return false
 		}
-		switch kind := string(d[4:8]); {
-		case chunks == 0 && (kind != "IHDR" || length != 13):
-			return false
-		case kind == "IHDR":
-			width, height := binary.BigEndian.Uint32(d[8:12]), binary.BigEndian.Uint32(d[12:16])
-			if width == 0 || height == 0 || width > avatar.MaxDimension || height > avatar.MaxDimension || uint64(width)*uint64(height) > avatar.MaxPixels {
+		switch kind := string(d[4:8]); kind {
+		case "IHDR":
+			if length != 13 || len(d) != len(raw)-len(pngSignature) || idat != nil {
+				return false // not first, or repeated
+			}
+			width, height := int(binary.BigEndian.Uint32(body[0:4])), int(binary.BigEndian.Uint32(body[4:8]))
+			if width < 1 || height < 1 || width > avatar.MaxDimension || height > avatar.MaxDimension || uint64(width)*uint64(height) > avatar.MaxPixels {
 				return false
 			}
-		case kind == "IEND":
-			return length == 0 && len(d) == 12
+			channels := 0
+			switch body[9] {
+			case 2: // RGB, what the encoder writes for a fully opaque image
+				channels = 3
+			case 6: // RGBA
+				channels = 4
+			}
+			if body[8] != 8 || channels == 0 || body[10] != 0 || body[11] != 0 || body[12] != 0 {
+				return false // 8-bit samples, deflate, no filter method, no interlacing
+			}
+			rawSize = int64(height) * (1 + int64(width)*int64(channels))
+		case "IDAT":
+			if rawSize == 0 {
+				return false // before IHDR
+			}
+			idat = append(idat, body)
+		case "IEND":
+			if length != 0 || len(d) != 12 || len(idat) == 0 {
+				return false // not last, or no image data
+			}
+			ended = true
+		default:
+			if idat != nil || rawSize == 0 {
+				return false // between the image data, or before IHDR
+			}
+		}
+		if ended {
+			break
 		}
 		d = d[12+length:]
 	}
+	if !ended {
+		return false
+	}
+	reader, err := zlib.NewReader(bytes.NewReader(bytes.Join(idat, nil)))
+	if err != nil {
+		return false
+	}
+	defer reader.Close()
+	// The limit stops a stream with more data than the image holds; a stream
+	// with less ends early, and its checksum is only checked at its end.
+	n, err := io.Copy(io.Discard, io.LimitReader(reader, rawSize+1))
+	return err == nil && n == rawSize
 }

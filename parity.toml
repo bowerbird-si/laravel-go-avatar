@@ -60,7 +60,7 @@ core = true
 tests = [
   "conformance_test.go::TestConformanceSelection",
   "public_test.go::TestConformancePublicAPI",
-  "testdata/conformance/selection.json#selection-theme-wildcard-and-override",
+  "testdata/conformance/selection.json#selection-add-theme-and-apply-theme",
 ]
 
 [[ability]]
@@ -79,7 +79,7 @@ id = "avatar.set-theme"
 upstream = "Avatar::setTheme"
 status = "diverged"
 core = true
-reason = "A theme that was never registered is an error (ErrUnknownTheme). PHP ignores an unknown theme name, and falls back for an unknown entry of an array."
+reason = "A theme that was never registered is an error (ErrUnknownTheme), also as one name of a list where PHP falls back, and a lone \"*\" on an avatar is an error where PHP ignores it. A list with \"*\" in it is expanded, as PHP does."
 tests = [
   "conformance_test.go::TestConformanceSelection",
   "public_test.go::TestConformancePublicAPI",
@@ -277,6 +277,7 @@ tests = [
   "conformance_test.go::TestConformanceSVG",
   "public_test.go::TestSVGThroughTheExportedAPI",
   "testdata/conformance/svg.json#svg-square-zero-border-zero-radius",
+  "second_audit_test.go::TestBorderRadiusOption",
 ]
 
 [[ability]]
@@ -307,7 +308,7 @@ id = "avatar.attr.set-font"
 upstream = "AttributeSetter::setFont"
 status = "diverged"
 core = true
-reason = "A font file that cannot be read is an error when it is set (LoadFont returns it). PHP ignores the path and fails later, when it renders."
+reason = "A font file that cannot be read is an error when it is loaded (LoadFont and ParseFont return it). PHP ignores the path and keeps the previous font, which can still render."
 tests = [
   "conformance_test.go::TestConformanceSelection",
   "public_test.go::TestConformancePublicAPI",
@@ -319,7 +320,7 @@ id = "avatar.attr.getters"
 upstream = "getBackground, getForeground, getShape, getInitial"
 status = "diverged"
 core = true
-reason = "Initials() returns the initials as soon as the avatar is created. PHP's getInitial() is empty until something renders, because PHP builds the initials lazily. The other getters match."
+reason = "Initials() returns the initials of the current name as soon as it is created. PHP's getInitial() holds what the last render built: empty before one, and stale after another create(). The other getters match."
 tests = [
   "conformance_test.go::TestConformanceSelection",
   "public_test.go::TestConformancePublicAPI",
@@ -547,8 +548,9 @@ tests = [
 [[ability]]
 id = "avatar.laravel.provider"
 upstream = "Laravolt\\Avatar\\ServiceProvider"
-status = "covered"
+status = "diverged"
 core = true
+reason = "The package registers one service, the avatar, and the template helpers. PHP's provider also binds avatar.generator separately, publishes two configuration files and is discovered by Composer; none of that has a counterpart, because the settings are environment variables and options."
 tests = [
   "laravelavatar/laravelavatar_test.go::TestViewsRenderTheHelpers",
   "laravelavatar/laravelavatar_test.go::TestOptionsBeatTheEnvironmentAndInvalidOnesFail",
@@ -577,7 +579,7 @@ id = "avatar.hd.config"
 upstream = "config-hd.php active HD and storage keys"
 status = "diverged"
 core = false
-reason = "The HD dimensions and font size, the directories, the cap, the age and the JPEG quality match config-hd.php. The PNG and WebP quality keys have no setting: PNG is lossless and WebP is always lossless here. PHP's HD constructor also forces the Imagick driver, which has no counterpart."
+reason = "The HD dimensions and font size, the directories, the cap, the age and the JPEG quality match config-hd.php. HD is off by default here and files go to the application's disk, where PHP's HD configuration defaults hd.enabled to true and storage.disk to local. PHP declares hd_themes but never activates them; here they are selectable. The PNG and WebP quality keys have no setting: PNG is lossless and WebP is always lossless, and PHP's constructor forces Imagick, which has no counterpart."
 tests = [
   "laravelavatar/laravelavatar_test.go::TestStoreHDWorkflows",
   "laravelavatar/laravelavatar_test.go::TestOptionsBeatTheEnvironmentAndInvalidOnesFail",
@@ -595,7 +597,8 @@ reason = "config-hd.php declares keys that no PHP code reads (hd.antialiasing, h
 [[ability]]
 id = "avatar.hd.create"
 upstream = "HDAvatarResponse::createHD, setHDMode, setQuality, setResponsiveSize"
-status = "covered"
+status = "diverged"
+reason = "createHD gives the HD dimensions, font size, JPEG quality and responsive sizes, as options of the package when the application boots. PHP's setters change an existing instance instead, and its constructor forces the Imagick driver."
 core = false
 tests = [
   "laravelavatar/laravelavatar_test.go::TestStoreHDWorkflows",
@@ -621,7 +624,7 @@ id = "avatar.hd.response"
 upstream = "HDAvatarResponse::toResponse"
 status = "diverged"
 core = false
-reason = "toResponse returns the image as a response. Under Intervention Image 4, PHP's throws an Error for every format it supports; an unsupported format is an error in both. The headers differ: Go defaults to Cache-Control private, no-store where PHP's HD response sends public, max-age=31536000, and its ETag is a SHA-256 where PHP's is an md5. Public caching is an option here."
+reason = "toResponse returns the image as a response, in SVG too. Under Intervention Image 4, PHP's throws an Error for every format it supports, so its headers are what it would send; an unsupported format is an error in both. The headers differ: Go defaults to Cache-Control private, no-store where PHP's sends public, max-age=31536000, and its ETag is a SHA-256 where PHP's is an md5. Public caching is an option here."
 tests = [
   "laravelavatar/laravelavatar_test.go::TestResponses",
   "laravelavatar/laravelavatar_test.go::TestPrivateDiskAndResponses",
@@ -634,7 +637,7 @@ id = "avatar.hd.cached-url"
 upstream = "HDAvatarResponse::getCachedUrl"
 status = "diverged"
 core = false
-reason = "getCachedUrl returns the same stable path and reuses an existing file. When the file is missing it is written here; PHP's writer throws an Error under Intervention Image 4."
+reason = "getCachedUrl returns the same stable path and reuses an existing file. When the file is missing it is written here; PHP's writer throws an Error under Intervention Image 4. The file is <file id>_<size>.<ext>, where PHP's holds a timestamp. On a disk without public URLs CachedURL is an error and CachedKey gives the path; the request is checked before an existing file answers it."
 tests = [
   "laravelavatar/laravelavatar_test.go::TestStoreCachedKeyReusesItsFile",
   "laravelavatar/audit_regression_test.go::TestStoredVariantsAreStoredApart",
@@ -657,7 +660,7 @@ id = "avatar.hd.batch-export"
 upstream = "HDAvatarResponse::batchExport"
 status = "diverged"
 core = false
-reason = "batchExport writes one file per name at the responsive size. PHP's throws an Error under Intervention Image 4, because Image::toPng() no longer exists."
+reason = "batchExport writes one file per distinct name at the responsive size, as <file id>_<size>.<ext>; PHP keeps every name and its files hold a timestamp. PHP's throws an Error under Intervention Image 4, because Image::toPng() no longer exists."
 tests = [
   "laravelavatar/laravelavatar_test.go::TestStoreHDWorkflows",
   "laravelavatar/laravelavatar_test.go::TestStoreBatchQualityAndDirectories",
@@ -668,12 +671,14 @@ tests = [
 [[ability]]
 id = "avatar.hd.cleanup-stats"
 upstream = "HDAvatarResponse::cleanup and getStorageStats"
-status = "covered"
+status = "diverged"
+reason = "CleanupAge removes the export directory's old files as PHP's cleanup does. PHP's getStorageStats then measures that export directory and reports the average file size; Stats measures the storage directory, the one the cap holds, without an average."
 core = false
 tests = [
   "laravelavatar/laravelavatar_test.go::TestStoreCleanupAgeAndStats",
   "testdata/conformance/hd.json#hd-response-cleanup-and-stats",
   "laravelavatar/audit_regression_test.go::TestCleanupKeepsTheFirstOfEqualTimes",
+  "laravelavatar/second_audit_test.go::TestCleanupAgeAndStatsReadDifferentDirectories",
 ]
 
 [[ability]]
@@ -681,7 +686,7 @@ id = "avatar.export.image"
 upstream = "ImageExport::exportImage, options, formats, stats"
 status = "diverged"
 core = false
-reason = "The exports write their files and return: Encode, Save, ExportFormats, ExportResponsive and BulkExport. Under Intervention Image 4, PHP's exportImage writes the file and then throws a TypeError, because save() returns void. The formats, the default JPEG quality and the size estimates match PHP. setExportOptions and getExportOptions correspond to encode options and EncodeFingerprint, getExportStats to EstimateFileSizes and getExportFormats to ParseFormat; PHP's PNG interlacing and WebP quality options do not carry over."
+reason = "The exports write their files and return: Encode, Save, ExportFormats, ExportResponsive and BulkExport. Under Intervention Image 4, PHP's exportImage, exportResponsiveSizes, bulkExport and exportWithWatermark write their first file and then throw a TypeError, because save() returns void. The formats, the default JPEG quality and the size estimates match PHP. There is no counterpart for setExportOptions, getExportOptions, getExportStats or getExportFormats beyond per-call encode options, ParseFormat and EstimateFileSizes; PNG interlacing and progressive JPEG have no counterpart, and PNGCompression offers Go's levels."
 tests = [
   "conformance_hd_test.go::TestConformanceExportHelpers",
   "conformance_hd_test.go::TestExportFiles",
@@ -719,7 +724,7 @@ id = "avatar.export.sprite-sheet"
 upstream = "ImageExport::exportSpriteSheet and HDAvatar::createSpriteSheet"
 status = "diverged"
 core = false
-reason = "The sprite sheet has PHP's geometry. PHP's exportSpriteSheet also leaks the last variation's style into the avatar it was called on; the Go avatars keep theirs."
+reason = "The sprite sheet has PHP's geometry, and is stored as <name>_sprite.<ext> in the export directory, where PHP's path is the caller's. PHP's exportSpriteSheet also leaks the last variation's style into the avatar it was called on; the Go avatars keep theirs."
 tests = [
   "conformance_hd_test.go::TestConformanceExportHelpers",
   "laravelavatar/laravelavatar_test.go::TestStoreHDWorkflows",
@@ -744,7 +749,8 @@ tests = [
 [[ability]]
 id = "avatar.storage.cached-url"
 upstream = "StorageOptimization::getCachedOrGenerate"
-status = "covered"
+status = "diverged"
+reason = "getCachedOrGenerate stores the avatar and caches where for the URL lifetime, and a location whose file is gone makes it store again. PHP caches a URL; Go caches the exact object key, and accepts it only when it is the path the request itself would store."
 core = false
 tests = [
   "laravelavatar/laravelavatar_test.go::TestStoreCachedOrStoreRegeneratesADeletedFile",
@@ -756,7 +762,7 @@ id = "avatar.storage.cleanup"
 upstream = "StorageOptimization::performCleanup, getStorageStatistics, getStorageMetrics"
 status = "diverged"
 core = false
-reason = "performCleanup and getStorageStatistics match PHP. getStorageMetrics has no counterpart: Stats measures the directory on every call, and nothing is cached under avatar_storage_metrics."
+reason = "performCleanup and getStorageStatistics match PHP in their steps: old files, the largest files down to 80% of the cap, then duplicates, of which the oldest stays and, of equal times, the first in path order. A max age of zero removes nothing where PHP keeps its default; files over 8 MiB are never compared; getStorageMetrics has no counterpart, because Stats measures the directory live on every call and nothing is cached under avatar_storage_metrics."
 tests = [
   "laravelavatar/laravelavatar_test.go::TestStoreCleanupOldQuotaAndDuplicates",
   "laravelavatar/laravelavatar_test.go::TestStoreUnlimitedQuota",
@@ -770,7 +776,7 @@ id = "avatar.hd.orchestration"
 upstream = "HDAvatar::createAndExport, batchCreateAndExport, exportAllFormats, getAvatarInfo, optimizeStorage, apiResponse, healthCheck"
 status = "diverged"
 core = false
-reason = "createAndExport, batchCreateAndExport, exportAllFormats, getAvatarInfo, optimizeStorage and healthCheck run. Go stores a repeated name once and accepts an empty batch; PHP counts every entry and divides by zero on an empty batch. PHP's exportAllFormats returns a URL and a cached URL per format; Go returns a Stored per format. apiResponse returns its payload; under Intervention Image 4, PHP's throws an Error, because Image::toPng() no longer exists."
+reason = "createAndExport, batchCreateAndExport, exportAllFormats, getAvatarInfo, optimizeStorage and healthCheck run. Go stores a repeated name once and accepts an empty batch; PHP counts every entry and divides by zero on an empty batch. PHP's createAndExport builds each responsive variant from a suffixed name, with that name's colors, and stores it with the optimized files; Go resizes the same avatar into the export directory. exportAllFormats returns one Stored per format; PHP returns a URL and a cached URL. apiResponse returns its payload; under Intervention Image 4, PHP's throws an Error, because Image::toPng() no longer exists."
 tests = [
   "laravelavatar/laravelavatar_test.go::TestStoreHDWorkflows",
   "laravelavatar/laravelavatar_test.go::TestStoreInfoAndHealth",

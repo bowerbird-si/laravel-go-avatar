@@ -162,35 +162,39 @@ func drawWatermark(img *image.NRGBA, wm Watermark, st *state) (err error) {
 	if err != nil {
 		return fmt.Errorf("avatar: watermark: %w", err)
 	}
-	m := measureLine(face, wm.text)
+	m := measureLine(face, wm.text, fontSize)
 	if m.over {
 		return fmt.Errorf("%w: a glyph of the watermark is larger than the raster budget", ErrLimitExceeded)
 	}
-	if !m.ok {
-		return nil
+	if m.maxX <= m.minX && m.maxY <= m.minY {
+		return nil // nothing to draw, as for blank text
 	}
-	// The text has to fit between the margins: an image too small for it is an
-	// error, not a clipped watermark.
-	if m.xmax-m.xmin > st.width-2*margin || m.ymax-m.ymin > st.height-2*margin {
-		return fmt.Errorf("%w: the watermark %q is %dx%d pixels and does not fit a %dx%d image inside a %d pixel margin",
-			ErrLimitExceeded, wm.text, m.xmax-m.xmin, m.ymax-m.ymin, st.width, st.height, margin)
+	// The text has to fit between the margins, measured as the font engine
+	// measures the ink itself: an image too small for it is an error, not a
+	// clipped watermark.
+	inkW, inkH := int(math.Ceil(float64(m.maxX-m.minX)/64)), int(math.Ceil(float64(m.maxY-m.minY)/64))
+	if inkW > st.width-2*margin || inkH > st.height-2*margin {
+		return fmt.Errorf("%w: a watermark of %dx%d pixels does not fit a %dx%d image inside a %d pixel margin",
+			ErrLimitExceeded, inkW, inkH, st.width, st.height, margin)
 	}
 
-	// The baseline origin that keeps the ink inside the margin at the corner.
-	var x, y int
+	// The baseline origin that puts the ink at its corner's margin, in the
+	// font engine's own measurements, so that is where it lands.
+	edge := fixed.I(margin)
+	var x, y fixed.Int26_6
 	switch wm.position {
 	case TopLeft:
-		x, y = margin-m.xmin, margin-m.ymin
+		x, y = edge-m.minX, edge-m.minY
 	case TopRight:
-		x, y = st.width-margin-m.xmax, margin-m.ymin
+		x, y = fixed.I(st.width)-edge-m.maxX, edge-m.minY
 	case BottomLeft:
-		x, y = margin-m.xmin, st.height-margin-m.ymax
+		x, y = edge-m.minX, fixed.I(st.height)-edge-m.maxY
 	case Center:
-		x, y = st.width/2-(m.xmin+m.xmax)/2, st.height/2-(m.ymin+m.ymax)/2
+		x, y = fixed.I(st.width/2)-(m.minX+m.maxX)/2, fixed.I(st.height/2)-(m.minY+m.maxY)/2
 	default:
-		x, y = st.width-margin-m.xmax, st.height-margin-m.ymax
+		x, y = fixed.I(st.width)-edge-m.maxX, fixed.I(st.height)-edge-m.maxY
 	}
-	d := &font.Drawer{Dst: img, Src: image.NewUniform(c), Face: face, Dot: fixed.P(x, y)}
+	d := &font.Drawer{Dst: img, Src: image.NewUniform(c), Face: face, Dot: fixed.Point26_6{X: x, Y: y}}
 	d.DrawString(wm.text)
 	return nil
 }

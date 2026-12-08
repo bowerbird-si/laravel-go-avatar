@@ -89,7 +89,7 @@ Follows [laravolt/avatar](https://github.com/laravolt/avatar) 8.0.2 (commit `321
 
 | Parity level | Abilities | Covered | Diverged | Planned | PHP fixtures | Last verified |
 | --- | --- | --- | --- | --- | --- | --- |
-| full | 66 | 41 | 25 | 0 | 146 | 2026-12-07 |
+| full | 66 | 37 | 29 | 0 | 146 | 2026-12-07 |
 
 Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/laravel-go-avatar/blob/main/parity.toml), with the tests that cover it or the reason it differs.
 <!-- /kit:parity -->
@@ -108,8 +108,8 @@ Every ability that differs, with its reason. The parity table counts the covered
 - Only Open Sans Bold is bundled. The PHP package also ships Rockwell, a proprietary font, and picks it
   for about half of all names; those names render in Open Sans Bold here.
 - JPEG and WebP files are not byte-identical to PHP's: the encoders differ, and WebP is always lossless
-  here where PHP writes lossy files by default. PHP's PNG interlacing and WebP quality options have no
-  counterpart.
+  here where PHP writes lossy files by default. PHP's PNG interlacing, WebP quality and progressive
+  JPEG options have no counterpart; `PNGCompression` offers Go's four levels.
 - Shapes are a closed set: an unknown shape is an error when it is set, and so is `Circle` in another
   letter case, which PHP's raster accepts. PHP's SVG draws no shape for either and still returns the
   markup.
@@ -119,23 +119,26 @@ Every ability that differs, with its reason. The parity table counts the covered
 
 **Themes, getters and fonts**
 
-- A theme that was never registered is an error. PHP ignores an unknown theme name, and falls back
-  for an unknown entry of an array. The wildcard `"*"` selects themes in the options for `New`, as in
-  PHP's configuration; on an avatar it is an error, because PHP's `setTheme` ignores it there.
-- `Initials()` returns the initials as soon as the avatar is created. PHP's `getInitial()` is empty
-  until something renders.
-- A font file that cannot be read is an error when it is loaded. PHP ignores the path and fails later,
-  when it renders.
+- A theme that was never registered is an error, also as one name of a list where PHP falls back.
+  A list with `"*"` in it is expanded, as in PHP's configuration; a lone `"*"` on an avatar is an
+  error, because PHP's `setTheme` ignores it there.
+- `Initials()` returns the initials of the current name as soon as the avatar is created. PHP's
+  `getInitial()` holds what the last render built: empty before one, and stale after another
+  `create()`.
+- A font file that cannot be read is an error when it is loaded. PHP ignores the path and keeps the
+  previous font, which can still render.
+- No error repeats a refused value, such as a name, a color, a watermark text or a size, because
+  those can come from a request. They give the position, the format and the rule instead.
 - There are no by-name attribute getters (`getAttribute('shape')`). Use the typed getters: `Shape`,
   `Background`, `Width` and the rest.
 
 **Methods that fail on Intervention Image 4**
 
-The PHP package calls `Image::toPng()`, which Intervention Image 4 removed. These methods work here; in
-PHP they throw an `Error`: `export`, `exportMultiple`, `exportResponsive`, `toResponse`,
-`getCachedUrl` (when the file is missing), `toPlaceholder`, `batchExport`, `apiResponse`, and
-`exportResponsiveSizes` and `bulkExport` after their first file. `exportImage` writes its file and
-returns, where PHP's writes it and then throws a `TypeError`.
+The HD methods of the PHP package call `Image::toPng()`, which Intervention Image 4 removed: `export`,
+`exportMultiple`, `exportResponsive`, `toResponse`, `getCachedUrl` (when the file is missing),
+`toPlaceholder`, `batchExport` and `apiResponse` throw an `Error` there. The image exports
+`exportImage`, `exportResponsiveSizes`, `bulkExport` and `exportWithWatermark` write their first file
+and then throw a `TypeError`, because `save()` returns void. All of them work here.
 
 **Storage, exports and responses**
 
@@ -145,11 +148,17 @@ returns, where PHP's writes it and then throws a `TypeError`.
 - Exports have no timestamp in their names, so exporting again replaces the same files.
 - The store keeps no list of exported files: `getExportedFiles` and `clearExportedFiles` have no
   counterpart, and every method returns the files it wrote.
-- `getStorageMetrics` has no counterpart. `Store.Stats` measures the directory on every call.
+- `getStorageMetrics` has no counterpart. `Store.Stats` measures the storage directory, the one the cap
+  holds, on every call. PHP's `getStorageStats` measures the export directory and reports an average
+  file size.
+- `getCachedOrGenerate` caches a URL in PHP and the exact object key here, and accepts a cached
+  location only when it is the path the request itself would store.
 - `createAndExport` and `batchCreateAndExport` store a repeated name once and accept an empty batch.
-  PHP counts every entry and divides by zero on an empty batch. `exportAllFormats` returns one
+  PHP counts every entry and divides by zero on an empty batch. PHP's `createAndExport` builds each
+  responsive variant from a suffixed name, with that name's colors, and stores it with the optimized
+  files; here the same avatar is resized into the export directory. `exportAllFormats` returns one
   `Stored` per format; PHP returns a URL and a cached URL.
-- Responses default to `Cache-Control: private, no-store`, where PHP's HD response sends
+- Responses default to `Cache-Control: private, no-store`, where PHP's HD response would send
   `public, max-age=31536000`; public caching is an option. The ETag is the SHA-256 of the body, where
   PHP's is its md5.
 - The watermark stays on the image, which is what the PHP method intends: PHP draws it and then
@@ -157,13 +166,20 @@ returns, where PHP's writes it and then throws a `TypeError`.
   for it is an error. `opacity` is the real opacity: 0.7 by default, the picture PHP's default
   `opacity` 0.3 draws.
 - PHP's `exportSpriteSheet` leaks the last variation's style into the avatar it was called on. The Go
-  avatars keep theirs.
+  avatars keep theirs, and the sheet is stored as `<name>_sprite.<ext>` in the export directory.
 
 **Framework and settings**
 
 - The package registers one service, which provides the avatar; its initials generator is the
-  avatar's. There is no configuration file to publish and no package discovery: the settings are the
-  `AVATAR_*` variables and the options of `laravelavatar.New`.
+  avatar's. PHP's provider also binds `avatar.generator` separately, publishes two configuration
+  files and is discovered by Composer. There is nothing to publish or discover here: the settings are
+  the `AVATAR_*` variables and the options of `laravelavatar.New`.
+- The HD size, font size, JPEG quality and responsive sizes are options of the package when the
+  application boots. PHP's setters change an existing avatar instead, and its HD constructor forces
+  the Imagick driver.
+- HD is off by default here and files go to the application's disk. PHP's HD configuration turns HD
+  on and stores on `local`. It declares `hd_themes` but never activates them; here they are
+  selectable with `avatar.HDThemes()` and `avatar.Theme`.
 - `config-hd.php` declares keys that no PHP code reads: `hd.antialiasing`, `hd.dpi`, `export.format`,
   `export.filename_pattern`, `export.multiple_formats`, `export.progressive_jpeg`,
   `export.webp_lossless`, `performance.*`, `features.*`, `api.*`, `storage.auto_cleanup`,
@@ -185,7 +201,7 @@ See the [guide](docs/index.md). It covers [styling](docs/styling.md), [output an
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-51 tests · 146 PHP fixtures · 12 fuzz targets (counted by `kit readme`)
+65 tests · 146 PHP fixtures · 12 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

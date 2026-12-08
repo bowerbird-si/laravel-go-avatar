@@ -132,9 +132,11 @@ registers them: `colorful` (selected by default), `grayscale-light`, `grayscale-
 base, err := avatar.New(avatar.ConfigDefaults(), avatar.Theme("grayscale-dark"))
 ```
 
-A name that was never registered is an error when the options are applied; PHP ignores it. `"*"`
-selects every registered theme in the options for `avatar.New`, as in PHP's configuration. On an avatar
-(`a.With(avatar.Theme("*"))`) it is an error, because PHP's `setTheme` ignores it there.
+A name that was never registered is an error when the options are applied, also as one name of a list
+where PHP falls back; PHP ignores it. `"*"` selects every registered theme in the options for
+`avatar.New`, as in PHP's configuration, and inside a list on an avatar, which is expanded the same
+way. A lone `"*"` on an avatar (`a.With(avatar.Theme("*"))`) is an error, because PHP's `setTheme`
+ignores it there.
 
 `avatar.BuiltinThemes()` registers the four without selecting one. `avatar.HDThemes()` registers the
 three HD themes of the PHP package's HD configuration: `ultra-hd`, `retina` and `material-hd`. Each

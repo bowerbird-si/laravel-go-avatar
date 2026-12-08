@@ -5,8 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -18,7 +21,7 @@ import (
 // dots. An empty result becomes "avatar".
 func SanitizeFilename(name string) string {
 	var b strings.Builder
-	b.Grow(len(name))
+	b.Grow(min(len(name), 128))
 	for i := 0; i < len(name); {
 		r, size := utf8.DecodeRuneInString(name[i:])
 		switch {
@@ -179,11 +182,11 @@ func runExports(dir string, plan []exportPlan, opts []EncodeOption) ([]ExportedF
 	for i, p := range plan {
 		data, err := p.avatar.Encode(p.format, opts...)
 		if err != nil {
-			return files[:i], fmt.Errorf("avatar: %s: %w", p.file.Path, err)
+			return files[:i], fmt.Errorf("avatar: export %d (%s): %w", i, p.format, err)
 		}
 		files[i] = p.file
 		if err := writeFileAtomic(root, filepath.Base(p.file.Path), data); err != nil {
-			return files[:i], fmt.Errorf("avatar: write %s: %w", p.file.Path, err)
+			return files[:i], fmt.Errorf("avatar: writing export %d (%s): %w", i, p.format, err)
 		}
 	}
 	return files, nil
@@ -236,9 +239,18 @@ func joinPath(dir, name string) string {
 func (a Avatar) ContentHash() string {
 	st := a.resolved()
 	h := sha256.New()
-	fmt.Fprintf(h, "%s|%s|%s|%d|%d|%t|%s|%s|%s|%s|%d|%s|%d|%s",
-		st.name, st.initials, st.shape, st.width, st.height, st.responsive, phpFloat(st.fontSize),
-		st.fontFamily, st.background, st.foreground, st.border.Size, st.border.Color, st.border.Radius,
-		st.font.digest)
+	hashFields(h,
+		st.name, st.initials, string(st.shape), strconv.Itoa(st.width), strconv.Itoa(st.height),
+		strconv.FormatBool(st.responsive), strconv.FormatUint(math.Float64bits(st.fontSize), 16),
+		st.fontFamily, st.background, st.foreground, strconv.Itoa(st.border.Size), st.border.Color,
+		strconv.Itoa(st.border.Radius), st.font.digest)
 	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// hashFields writes each field with its length, so that two field lists with
+// the same bytes in other places never hash the same.
+func hashFields(h io.Writer, fields ...string) {
+	for _, f := range fields {
+		fmt.Fprintf(h, "%d:%s", len(f), f)
+	}
 }

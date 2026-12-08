@@ -153,6 +153,9 @@ func (s *settings) validateSizes() error {
 	if len(s.sizes) == 0 {
 		return fmt.Errorf("%w: no responsive sizes", avatar.ErrInvalidOption)
 	}
+	if len(s.sizes) > avatar.MaxBatchSize {
+		return fmt.Errorf("%w: %d responsive sizes, the limit is %d", avatar.ErrLimitExceeded, len(s.sizes), avatar.MaxBatchSize)
+	}
 	names := map[string]bool{}
 	for _, size := range s.sizes {
 		if !avatar.ValidSizeName(size.Name) {

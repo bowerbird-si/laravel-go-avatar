@@ -118,10 +118,13 @@ type emailMatcher struct {
 // on a lower budget that no real address comes near.
 const emailStepLimit = 100_000
 
-// spent counts one step and reports whether the budget is used up.
+// spent counts one step, until the budget is used up, and reports whether it is.
 func (m *emailMatcher) spent() bool {
+	if m.steps >= emailStepLimit {
+		return true
+	}
 	m.steps++
-	return m.steps > emailStepLimit
+	return false
 }
 
 // A node matches m.s from i and calls next with every position it may end at;

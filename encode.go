@@ -2,14 +2,18 @@ package avatar
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"image"
 	"image/jpeg"
 	"image/png"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/HugoSmits86/nativewebp"
@@ -156,8 +160,8 @@ func applyEncodeOptions(opts []EncodeOption) (encodeSettings, error) {
 }
 
 // EncodeFingerprint identifies encode options: two option lists that change
-// the output in the same way have the same fingerprint. Caches keyed by
-// rendered bytes include it.
+// the output in the same way have the same fingerprint, and only those. Caches
+// keyed by rendered bytes include it.
 func EncodeFingerprint(opts ...EncodeOption) (string, error) {
 	set, err := applyEncodeOptions(opts)
 	if err != nil {
@@ -169,8 +173,12 @@ func EncodeFingerprint(opts ...EncodeOption) (string, error) {
 		if !w.marginSet {
 			margin = -1 // 5% of the width, which the avatar supplies
 		}
-		return fmt.Sprintf("q%d;p%d;w%q|%q|%q|%s|%s|%d", set.quality, set.pngLevel,
-			w.text, w.position, w.color, phpFloat(w.opacity), phpFloat(w.fontSize), margin), nil
+		h := sha256.New()
+		// Exact float bits, and every field with its length.
+		hashFields(h, "w", strconv.Itoa(set.quality), strconv.Itoa(int(set.pngLevel)), w.text,
+			string(w.position), w.color, strconv.FormatUint(math.Float64bits(w.opacity), 16),
+			strconv.FormatUint(math.Float64bits(w.fontSize), 16), strconv.Itoa(margin))
+		return hex.EncodeToString(h.Sum(nil))[:32], nil
 	}
 	return fmt.Sprintf("q%d;p%d", set.quality, set.pngLevel), nil
 }
@@ -268,6 +276,9 @@ func EncodeImage(w io.Writer, img image.Image, format Format, opts ...EncodeOpti
 		return fmt.Errorf("%w: EncodeImage encodes rasters only", ErrUnsupportedFormat)
 	}
 	b := img.Bounds()
+	if b.Dx() < 1 || b.Dy() < 1 {
+		return fmt.Errorf("%w: an empty %dx%d image", ErrInvalidDimension, b.Dx(), b.Dy())
+	}
 	if b.Dx() > MaxDimension || b.Dy() > MaxDimension || b.Dx()*b.Dy() > MaxPixels {
 		return fmt.Errorf("%w: a %dx%d image exceeds %d pixels a side and %d in total",
 			ErrLimitExceeded, b.Dx(), b.Dy(), MaxDimension, MaxPixels)
@@ -343,6 +354,10 @@ func (a Avatar) Save(path string, opts ...EncodeOption) error {
 	format, err := ParseFormat(ext)
 	if err != nil {
 		return fmt.Errorf("%w: cannot read the format from %q", err, path)
+	}
+	// An invalid option fails before anything is created.
+	if _, err := applyEncodeOptions(opts); err != nil {
+		return err
 	}
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".avatar-*.tmp")

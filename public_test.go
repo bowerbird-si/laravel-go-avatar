@@ -128,8 +128,7 @@ func publicApply(a Avatar, op *ordered) (Avatar, error) {
 		option := Border(op.member("size").integer(), op.member("color").string(), radius)
 		return a.With(option)
 	case "setBorderRadius":
-		current := a.Border()
-		option := Border(current.Size, current.Color, op.member("radius").integer())
+		option := BorderRadius(op.member("radius").integer())
 		return a.With(option)
 	case "setShape":
 		return a.With(WithShape(Shape(op.member("shape").string())))
@@ -166,18 +165,15 @@ func TestConformancePublicAPI(t *testing.T) {
 }
 
 func runPublicCase(t *testing.T, c *ordered) {
-	in, expected := c.member("input"), c.member("expected")
-	base, err := publicBase(in)
+	id, in, expected := c.member("id").string(), c.member("input"), c.member("expected")
+	a, err := publicBase(in)
 	if err != nil {
-		if assertPublicDifference(t, err) {
-			return
-		}
 		t.Fatalf("New: %v", err)
 	}
-	a := base
 	labeled := false
 	for _, op := range in.member("ops").list() {
-		switch op.member("op").string() {
+		name := op.member("op").string()
+		switch name {
 		case "snapshot":
 			label := op.member("label").string()
 			labeled = true
@@ -186,22 +182,37 @@ func runPublicCase(t *testing.T, c *ordered) {
 		case "check_membership", "svg_float_sweep", "svg_malformed_utf8_sweep", "toSvg":
 			continue // the replay harness covers the object model and the sweeps
 		}
-		if op.member("op").string() == "setFont" {
+		if name == "setFont" && !phpFontExists(phpPathFont(op.member("path").string())) {
 			// The port refuses a font file that cannot be read when it is loaded.
-			if font := phpPathFont(op.member("path").string()); !phpFontExists(font) {
-				if _, err := LoadFont(op.member("path").string()); !errors.Is(err, ErrInvalidFont) {
-					t.Errorf("LoadFont(%q): %v, want an error that wraps ErrInvalidFont", op.member("path").string(), err)
-				}
-				return
+			r, ok := refusalOf(id, name)
+			if !ok {
+				t.Fatalf("%s: a font file that cannot be read is not an expected difference here", name)
 			}
+			if _, err := LoadFont(op.member("path").string()); !errors.Is(err, ErrInvalidFont) {
+				t.Errorf("%s: LoadFont gives %v, want an error that wraps ErrInvalidFont: %s", name, err, r.why)
+			}
+			return
 		}
 		a, err = publicApply(a, op)
 		if err != nil {
-			if assertPublicDifference(t, err) {
-				return
+			r, ok := refusalOf(id, name)
+			if !ok || r.op != name {
+				t.Fatalf("%s: %v (not an expected difference of this case)", name, err)
 			}
-			t.Fatalf("%s: %v", op.member("op").string(), err)
+			var want error
+			if name == "setShape" {
+				want = ErrInvalidShape
+			} else {
+				want = ErrUnknownTheme
+			}
+			if !errors.Is(err, want) {
+				t.Fatalf("%s: %v, want an error that wraps %v: %s", name, err, want, r.why)
+			}
+			return
 		}
+	}
+	if svg := a.SVG(); svg == "" {
+		t.Fatal("the avatar renders no markup")
 	}
 	// Without a labeled snapshot, the fixture's value is the final state, unless
 	// the case only checks pool membership, which the replay harness covers.
@@ -210,21 +221,22 @@ func runPublicCase(t *testing.T, c *ordered) {
 	}
 }
 
-// assertPublicDifference reports whether err is one of the port's stated
-// differences from PHP, after checking that it is.
-func assertPublicDifference(t *testing.T, err error) bool {
-	t.Helper()
-	switch {
-	case errors.Is(err, ErrInvalidShape):
-		// Shapes are a closed set: PHP's SVG draws no shape for an unknown
-		// one, and its raster accepts "Circle".
-		return true
-	case errors.Is(err, ErrUnknownTheme):
-		// PHP ignores a theme it does not know; the port refuses it.
-		return true
-	default:
-		return false
-	}
+// refusalOf a fixture case is the difference the port makes there, and the
+// operation that makes it. Only these cases may end early with an error.
+var portRefusals = map[string]refusal{
+	"svg-unknown-shape-triangle":             {op: "setShape", why: "an unknown shape is an error; PHP's SVG draws no shape"},
+	"svg-cased-shape-circle":                 {op: "setShape", why: `"Circle" in another letter case is an error; PHP's raster accepts it`},
+	"selection-theme-unknown-string-noop":    {op: "setTheme", why: "an unknown theme is an error; PHP ignores it"},
+	"selection-theme-runtime-wildcard-noop":  {op: "setTheme", why: `a lone "*" is an error on an avatar; PHP ignores it there`},
+	"selection-theme-unknown-array-fallback": {op: "setTheme", why: "an unknown name in a list is an error; PHP falls back"},
+	"selection-set-font-valid-and-invalid":   {op: "setFont", why: "a font file that cannot be read is an error; PHP ignores the path"},
+}
+
+type refusal struct{ op, why string }
+
+func refusalOf(caseID, op string) (refusal, bool) {
+	r, ok := portRefusals[caseID]
+	return r, ok
 }
 
 // assertPublicSnapshot compares what the getters return with PHP's snapshot of
@@ -305,28 +317,25 @@ func TestSVGThroughTheExportedAPI(t *testing.T) {
 		id := c.member("id").string()
 		t.Run(id, func(t *testing.T) {
 			in, expected := c.member("input"), c.member("expected")
-			a, err := publicBase(in)
-			if err != nil {
-				if assertPublicDifference(t, err) {
-					return
-				}
-				t.Fatal(err)
-			}
 			for _, op := range in.member("ops").list() {
 				if name := op.member("op").string(); name == "svg_float_sweep" || name == "svg_malformed_utf8_sweep" {
 					t.Skip("the sweeps have their own tests")
 				}
 			}
+			a, err := publicBase(in)
+			if err != nil {
+				t.Fatal(err)
+			}
 			for _, op := range in.member("ops").list() {
-				switch op.member("op").string() {
-				case "svg_float_sweep", "svg_malformed_utf8_sweep", "toSvg":
+				name := op.member("op").string()
+				if name == "toSvg" {
 					continue
 				}
 				if a, err = publicApply(a, op); err != nil {
-					if assertPublicDifference(t, err) {
-						return
+					if r, ok := refusalOf(id, name); ok && r.op == name && errors.Is(err, ErrInvalidShape) {
+						return // this case's stated difference
 					}
-					t.Fatalf("%s: %v", op.member("op").string(), err)
+					t.Fatalf("%s: %v", name, err)
 				}
 			}
 			assertPHPOutput(t, expected, []byte(a.SVG()))

@@ -3,8 +3,10 @@ package laravelavatar
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"hash/crc32"
 	"image"
 	_ "image/png"
 	"path"
@@ -60,9 +62,11 @@ func FuzzStorageDirectory(f *testing.F) {
 	})
 }
 
-// FuzzCachedPNG checks the cache's own decoder. Whatever bytes an entry holds,
-// it never panics; an entry it accepts is an intact PNG within the size and
-// pixel bounds; and one over the size bound is refused before it is decoded.
+// FuzzCachedPNG checks the cache's own decoder, with the standard library's
+// full PNG decoder as the oracle. Whatever bytes an entry holds, it never
+// panics. An entry it accepts decodes, with all its pixels. An entry of the
+// encoder's layout that decodes, within the bounds, is accepted; and one over
+// the size bound is refused before it is decoded.
 func FuzzCachedPNG(f *testing.F) {
 	a, err := avatar.New(avatar.Dimension(8, 8), avatar.FontSize(4))
 	if err != nil {
@@ -80,6 +84,7 @@ func FuzzCachedPNG(f *testing.F) {
 	f.Add(whole)
 	f.Add(whole[:len(whole)/2])
 	f.Add(whole[:len(whole)-5])
+	f.Add(damagedPixelData(whole))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		s := pngDataURIPrefix + base64.StdEncoding.EncodeToString(data)
 		raw, err := json.Marshal(s)
@@ -91,22 +96,65 @@ func FuzzCachedPNG(f *testing.F) {
 		if accepted := decodeErr == nil; accepted != validPNGDataURI(s) {
 			t.Fatalf("the decoder accepts %v, the check %v: %v", accepted, !accepted, decodeErr)
 		}
-		if decodeErr != nil {
-			if len(s) > avatar.MaxCachedDataURIBytes {
-				return // refused by the size bound, before anything was decoded
+		img, format, err := image.Decode(bytes.NewReader(data))
+		decodes := err == nil && format == "png"
+		if decodeErr == nil {
+			if !decodes || c.value != s {
+				t.Fatalf("an accepted entry does not decode with all its pixels: %v", err)
 			}
-			cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
-			if err == nil && format == "png" && cfg.Width <= avatar.MaxDimension && cfg.Height <= avatar.MaxDimension && cfg.Width*cfg.Height <= avatar.MaxPixels && intactPNG(data) {
-				t.Fatalf("an intact PNG was refused: %v", decodeErr)
+			b := img.Bounds()
+			if b.Dx() < 1 || b.Dy() < 1 || b.Dx() > avatar.MaxDimension || b.Dy() > avatar.MaxDimension || b.Dx()*b.Dy() > avatar.MaxPixels {
+				t.Fatalf("an accepted entry is not a bounded PNG: %v", b)
 			}
 			return
 		}
-		cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
-		if err != nil || format != "png" || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > avatar.MaxDimension || cfg.Height > avatar.MaxDimension || cfg.Width*cfg.Height > avatar.MaxPixels {
-			t.Fatalf("an accepted entry is not a bounded PNG: %dx%d %s %v", cfg.Width, cfg.Height, format, err)
+		// Refused: right if the image does not decode, is not of the encoder's
+		// layout, or is over the size bound; wrong otherwise.
+		if len(s) > avatar.MaxCachedDataURIBytes || !decodes || !encoderLayout(data) {
+			return
 		}
-		if c.value != s {
-			t.Fatalf("the decoded value differs from the entry")
-		}
+		t.Fatalf("a decodable image of the encoder's layout was refused: %v", decodeErr)
 	})
+}
+
+// encoderLayout reports whether data starts as the PNG the encoder writes:
+// 8-bit RGB or RGBA, not interlaced.
+func encoderLayout(data []byte) bool {
+	return len(data) >= 29 && bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")) &&
+		data[24] == 8 && (data[25] == 2 || data[25] == 6) && data[28] == 0
+}
+
+// damagedPixelData changes one byte in the middle of the pixel stream and
+// mends the chunk's CRC, so the file looks whole but does not decode.
+func damagedPixelData(png []byte) []byte {
+	out, ok := damagePixels(png)
+	if !ok {
+		return png[:len(png)-12] // a file without IEND is refused too
+	}
+	return out
+}
+
+// damagePixels changes one byte in the middle of the last IDAT chunk and mends
+// the chunk's CRC. It reports false when the file has no image data.
+func damagePixels(png []byte) ([]byte, bool) {
+	out := append([]byte(nil), png...)
+	start, length := -1, 0
+	for d := out[8:]; len(d) >= 12; d = d[12+length:] {
+		length = int(binary.BigEndian.Uint32(d))
+		if length > len(d)-12 {
+			return out, false
+		}
+		switch string(d[4:8]) {
+		case "IDAT":
+			start = len(out) - len(d)
+		case "IEND":
+			if start < 0 || length != 0 {
+				return out, false
+			}
+			out[start+8+length/2] ^= 0x5a
+			binary.BigEndian.PutUint32(out[start+8+length:], crc32.ChecksumIEEE(out[start+4:start+8+length]))
+			return out, true
+		}
+	}
+	return out, false
 }

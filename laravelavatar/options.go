@@ -55,9 +55,13 @@ func WithQuality(quality int) Option {
 }
 
 // WithSizes replaces the responsive sizes, PHP's responsive_sizes, that
-// [Store.BatchExport] and [Store.ExportResponsive] name.
+// [Store.BatchExport] and [Store.ExportResponsive] name. The list is copied and
+// may hold at most [avatar.MaxBatchSize] sizes.
 func WithSizes(sizes ...avatar.ResponsiveSize) Option {
 	return func(s *settings) error {
+		if len(sizes) > avatar.MaxBatchSize {
+			return fmt.Errorf("%w: %d responsive sizes, the limit is %d", avatar.ErrLimitExceeded, len(sizes), avatar.MaxBatchSize)
+		}
 		s.sizes = slices.Clone(sizes)
 		return nil
 	}

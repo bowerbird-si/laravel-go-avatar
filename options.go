@@ -299,8 +299,12 @@ func applyOptions(opts []Option, s *settings, allowConfig bool) error {
 }
 
 func checkColor(role, c string) error {
-	if len(c) > MaxColorBytes || !utf8.ValidString(c) {
-		return fmt.Errorf("%w: %s color %q must be valid UTF-8 of at most %d bytes", ErrInvalidOption, role, c, MaxColorBytes)
+	// The value is not repeated in the error: a color can come from a request.
+	if len(c) > MaxColorBytes {
+		return fmt.Errorf("%w: %s color has %d bytes, the limit is %d", ErrInvalidOption, role, len(c), MaxColorBytes)
+	}
+	if !utf8.ValidString(c) {
+		return fmt.Errorf("%w: %s color is not valid UTF-8", ErrInvalidOption, role)
 	}
 	return nil
 }

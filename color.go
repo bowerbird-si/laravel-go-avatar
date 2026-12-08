@@ -139,7 +139,8 @@ func cssFloat(s string) (float64, bool) {
 		switch c := s[i]; {
 		case c == '-' && i == 0:
 		case c == '.':
-			if dot {
+			// A decimal point is followed by a digit, as CSS writes numbers.
+			if dot || i+1 >= len(s) || s[i+1] < '0' || s[i+1] > '9' {
 				return 0, false
 			}
 			dot = true

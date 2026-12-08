@@ -2,7 +2,7 @@
 
 Initials-based avatars as SVG, PNG, JPEG and WebP with Gravatar fallback.
 
-This package follows the bowerbird-si [package standards](https://github.com/bowerbird-si/package-kit/blob/56437ad8a04597c528b4e889b280136941912660/STANDARDS.md)
+This package follows the bowerbird-si [package standards](https://github.com/bowerbird-si/package-kit/blob/4957c6f251380a5e6335617773fd0c2a6bf5096e/STANDARDS.md)
 at the kit commit pinned in `kit.toml`. The skills in `.agents/skills/` teach the workflows; read the
 matching one before you start:
 

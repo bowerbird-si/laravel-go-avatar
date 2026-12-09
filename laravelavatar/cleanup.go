@@ -33,11 +33,6 @@ type fileInfo struct {
 
 // A maintenance scan is all or nothing: a partial listing cannot prove the
 // total size or which copy of a file is the oldest.
-const (
-	defaultMaintenanceScanLimit = 4096
-	maxMaintenanceScanLimit     = 65536
-)
-
 var errMaintenanceScanLimit = fmt.Errorf("%w: maintenance scan budget exhausted", avatar.ErrLimitExceeded)
 
 // list returns a bounded snapshot of files the package could have written.
@@ -223,6 +218,15 @@ func (s *Store) CleanupAge(ctx context.Context, maxAge time.Duration) ([]string,
 // another holds the lock, work does not run and [ErrCleanupInProgress] is
 // returned.
 func (s *Store) underCleanupLock(ctx context.Context, work func() ([]string, error)) ([]string, error) {
+	release, err := s.acquireCleanupLock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return work()
+}
+
+func (s *Store) acquireCleanupLock(ctx context.Context) (func(), error) {
 	c, err := s.svc.cache(ctx)
 	if err != nil {
 		return nil, err
@@ -235,8 +239,7 @@ func (s *Store) underCleanupLock(ctx context.Context, work func() ([]string, err
 	if !acquired {
 		return nil, ErrCleanupInProgress
 	}
-	defer func() { _, _ = lock.Release(context.WithoutCancel(ctx)) }()
-	return work()
+	return func() { _, _ = lock.Release(context.WithoutCancel(ctx)) }, nil
 }
 
 // deleteFile removes a file that was just listed. One that is gone already
@@ -294,8 +297,9 @@ type CleanupReport struct {
 // only sees files the package could have written in the storage directory:
 // any other file there is never counted, removed or taken for a duplicate.
 // If the maintenance scan budget is exceeded, it returns an error wrapping
-// [avatar.ErrLimitExceeded] before deleting anything. The default budget is
-// 4096 listed entries, configurable with AVATAR_MAINTENANCE_SCAN_LIMIT.
+// [avatar.ErrLimitExceeded] before deleting anything. Set a budget with
+// [WithMaintenanceScanLimit] or AVATAR_MAINTENANCE_SCAN_LIMIT. Zero, the
+// default, leaves the scan unbounded.
 func (s *Store) Cleanup(ctx context.Context) (CleanupReport, error) {
 	disk, err := s.svc.disk(ctx)
 	if err != nil {
@@ -307,19 +311,25 @@ func (s *Store) Cleanup(ctx context.Context) (CleanupReport, error) {
 func (s *Store) cleanup(ctx context.Context, disk maintenanceDisk) (CleanupReport, error) {
 	report := CleanupReport{}
 	_, err := s.underCleanupLock(ctx, func() ([]string, error) {
-		files, err := s.list(ctx, disk, s.svc.settings.directory)
-		if err != nil {
-			return nil, err
-		}
-		if files, report.Old, err = s.removeOlder(ctx, disk, files, s.svc.settings.maxAge); err != nil {
-			return nil, err
-		}
-		if files, report.OverQuota, err = s.removeOverQuota(ctx, disk, files); err != nil {
-			return nil, err
-		}
-		report.Duplicates, err = s.removeDuplicates(ctx, disk, files)
+		var err error
+		report, err = s.cleanupLocked(ctx, disk)
 		return nil, err
 	})
+	return report, err
+}
+
+func (s *Store) cleanupLocked(ctx context.Context, disk maintenanceDisk) (report CleanupReport, err error) {
+	files, err := s.list(ctx, disk, s.svc.settings.directory)
+	if err != nil {
+		return report, err
+	}
+	if files, report.Old, err = s.removeOlder(ctx, disk, files, s.svc.settings.maxAge); err != nil {
+		return report, err
+	}
+	if files, report.OverQuota, err = s.removeOverQuota(ctx, disk, files); err != nil {
+		return report, err
+	}
+	report.Duplicates, err = s.removeDuplicates(ctx, disk, files)
 	return report, err
 }
 
@@ -627,7 +637,7 @@ func (s *Store) promise(ctx context.Context, files []string) error {
 	if err != nil {
 		return err
 	}
-	_, quotaErr := s.enforceQuota(ctx, disk, files)
+	_, quotaErr := s.enforceQuota(ctx, disk, files, nil, false)
 	detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
 	missing := 0

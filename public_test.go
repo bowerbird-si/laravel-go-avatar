@@ -373,8 +373,8 @@ func assertPublicFontSizeSweep(t *testing.T, a Avatar, inputs, expected []*order
 	}
 }
 
-// PHP replaces the width, height and font size with those of the selected
-// theme after either setTheme or create. Go keeps explicit With settings.
+// This pins Go's fixed-attribute rule, not a replay of a PHP fixture.
+// The owner fixtures do not cover a setter followed by setTheme.
 func TestPublicCreateAndThemeKeepFixedAttributes(t *testing.T) {
 	base, err := New(AddTheme("compact", Size(24), FontSize(9)), AddTheme("wide", Size(80), FontSize(30)), Theme("compact"))
 	if err != nil {

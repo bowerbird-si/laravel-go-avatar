@@ -26,7 +26,7 @@ the disk's root or a disk that does not exist, is reported when the application 
 | `AVATAR_STORAGE_DISK` | the application's disk | `WithDisk(name)` | The disk files go to. |
 | `AVATAR_MAX_STORAGE_MB` | `500` | `WithMaxBytes(limit)` | The cap of the storage directory, in MB. `0` means no cap. |
 | `AVATAR_MAX_AGE_DAYS` | `30` | `WithMaxAge(age)` | How long a stored file may stay. `0` turns the age step off. |
-| `AVATAR_MAINTENANCE_SCAN_LIMIT` | `4096` | — | Listed entries per cleanup or stats scan, from 1 to 65536. See [cleanup and statistics](storage-and-responses.md#cleanup-and-statistics). |
+| `AVATAR_MAINTENANCE_SCAN_LIMIT` | `0` | `WithMaintenanceScanLimit(limit)` | Listed entries per maintenance scan. Zero leaves scans unbounded. For production, start with a positive budget such as 4096. See [cleanup and statistics](storage-and-responses.md#cleanup-and-statistics). |
 
 The directories are relative to the disk's root. A name that climbs out of it, such as `../secrets`,
 is refused when the application boots.

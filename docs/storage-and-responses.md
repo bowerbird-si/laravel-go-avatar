@@ -120,17 +120,24 @@ other file in the directory is left alone and not counted. Give the package dedi
 that nothing else writes to. Cleanup deletes by age, size and duplicate contents among files it
 recognizes as its own. A max age of zero or less removes nothing.
 
-A maintenance call inspects at most 4096 listed entries by default, including ignored entries, plus
-one lookahead to tell whether the listing is complete. It makes at most one stat call per inspected
-entry. `Cleanup` reuses that scan for all three steps. `Stats` accumulates totals without sorting.
-If the budget runs out, the call returns an error wrapping `avatar.ErrLimitExceeded` and neither
-deletes files nor reports partial totals. Raise `AVATAR_MAINTENANCE_SCAN_LIMIT` (up to 65536), or prune
-the directory, before retrying. The limit applies to entries yielded to the package. A storage
-driver can buffer its own listing first, as Laravel for Go's local disk does per directory.
+Maintenance scans are unbounded by default. In production, set a positive budget with
+`WithMaintenanceScanLimit` or `AVATAR_MAINTENANCE_SCAN_LIMIT`. Start with 4096 if it fits your
+directory. Set the limit to zero to leave scans unbounded.
 
-Writes still measure quota with a streaming sum. If a write goes over quota and maintenance cannot
-complete within its scan budget, the store attempts to remove that call's new writes and reports the
-limit error.
+A budget of N covers N listed entries, including ignored ones, plus one lookahead to tell whether
+the listing is complete. There is at most one stat call per inspected entry. `Cleanup` reuses
+that scan for all three steps, and `Stats` accumulates totals without sorting. If the budget runs
+out, maintenance returns an error wrapping `avatar.ErrLimitExceeded` without deleting files or
+reporting partial totals. Raise the limit or prune the directory before retrying. The limit
+applies to entries yielded to the package. A storage driver can buffer its own listing first,
+as Laravel for Go's local disk does per directory.
+
+Writes still measure quota with a streaming sum. With both a byte cap and a scan budget, capped
+writes share the cleanup lock and can return `laravelavatar.ErrCleanupInProgress` before writing.
+If a post-write cleanup exceeds the scan budget, the store attempts to roll back only keys that
+the operation created in the capped directory. Cached files and pre-existing exports are not
+rollback candidates. Use the same settings and shared cache lock for every process writing to
+the directory.
 
 ## Reports
 

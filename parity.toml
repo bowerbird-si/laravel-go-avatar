@@ -82,7 +82,7 @@ id = "avatar.set-theme"
 upstream = "Avatar::setTheme"
 status = "diverged"
 core = true
-reason = "A theme that was never registered is an error (ErrUnknownTheme), also as one name of a list where PHP falls back, and a lone \"*\" on an avatar is an error where PHP ignores it. A list with \"*\" in it is expanded, as PHP does. Attributes fixed with With stay fixed when a theme is selected later, where PHP replaces them."
+reason = "A theme that was never registered is an error (ErrUnknownTheme), also as one name of a list where PHP falls back, and a lone \"*\" on an avatar is an error where PHP ignores it. A list with \"*\" in it is expanded, as PHP does. Attributes fixed with With stay fixed when a theme is selected later, where PHP replaces them. The Go test pins this rule; the owner fixtures do not yet replay a setter followed by setTheme."
 tests = [
   "public_test.go::TestPublicCreateAndThemeKeepFixedAttributes",
   "second_audit_test.go::TestThemeListMayHoldTheWildcard",
@@ -248,11 +248,10 @@ tests = [
 id = "avatar.attr.set-dimension-invalid"
 upstream = "AttributeSetter::setDimension (zero, negative or fractional values)"
 status = "diverged"
-reason = "PHP accepts zero, negative and fractional dimensions and can render SVG with them. Go takes whole pixels and rejects non-positive widths, negative heights and sides or areas beyond its render limits. Zero height still means square, as in PHP."
+reason = "PHP accepts zero, negative and fractional dimensions and can render SVG with them. Go takes whole pixels and rejects non-positive widths, negative heights and sides or areas beyond its render limits. Zero height still means square, as in PHP. The Go unit test pins its validation and square SVG; a PHP SVG fixture for invalid dimensions is not yet available."
 core = true
 tests = [
   "public_test.go::TestPublicDimensionsRejectPHPOnlyValues",
-  "testdata/conformance/gravatar.json#gravatar-negative-width",
 ]
 
 [[ability]]
@@ -313,7 +312,6 @@ tests = [
   "conformance_test.go::TestConformanceSVG",
   "public_test.go::TestSVGThroughTheExportedAPI",
   "testdata/conformance/svg.json#svg-square-zero-border-zero-radius",
-  "second_audit_test.go::TestBorderRadiusOption",
 ]
 
 [[ability]]
@@ -771,11 +769,12 @@ tests = [
 id = "avatar.hd.cleanup-stats"
 upstream = "HDAvatarResponse::cleanup and getStorageStats"
 status = "diverged"
-reason = "CleanupAge removes the export directory's old files as PHP's cleanup does, but a max age of zero or less removes nothing, where PHP's cleanup(0) uses now as the cutoff and removes every file older than that moment. PHP takes every file of the directory; here only files with a name the package gives its own files are seen. PHP's getStorageStats then measures that export directory and reports the average file size; Stats measures the storage directory, the one the cap holds, without an average. Both Go calls enforce the maintenance scan budget."
+reason = "CleanupAge removes the export directory's old files as PHP's cleanup does, but a max age of zero or less removes nothing, where PHP's cleanup(0) uses now as the cutoff and removes every file older than that moment. PHP takes every file of the directory; here only files with a name the package gives its own files are seen. PHP's getStorageStats then measures that export directory and reports the average file size; Stats measures the storage directory, the one the cap holds, without an average. Both Go calls enforce the maintenance scan budget when configured."
 core = false
 tests = [
   "laravelavatar/laravelavatar_test.go::TestStoreCleanupAgeAndStats",
   "testdata/conformance/hd.json#hd-response-cleanup-and-stats",
+  "laravelavatar/maintenance_test.go::TestMaintenanceScanBudgetAppliesToCleanupAge",
   "laravelavatar/audit_regression_test.go::TestCleanupKeepsTheFirstOfEqualTimes",
   "laravelavatar/second_audit_test.go::TestCleanupAgeAndStatsReadDifferentDirectories",
 ]
@@ -824,9 +823,9 @@ id = "avatar.export.watermark"
 upstream = "ImageExport::exportWithWatermark"
 status = "diverged"
 core = false
-reason = "The watermark stays on the image. PHP's exportWithWatermark draws it and then rebuilds the avatar, which discards it. The text is aligned to its corner, so it stays inside the image when it fits, and an image too small for it is an error. The default 0.3 opacity sets the alpha directly, as in PHP."
+reason = "The watermark stays on the image. PHP's exportWithWatermark draws it and then rebuilds the avatar, which discards it. The text is aligned to its corner, so it stays inside the image when it fits, and an image too small for it is an error. The default 0.3 opacity agrees with PHP for opaque colors. Go multiplies opacity by the existing color alpha and rejects zero; PHP replaces the alpha and accepts zero."
 tests = [
-  "conformance_hd_test.go::TestDefaultWatermarkAlpha",
+  "conformance_hd_test.go::TestWatermarkAlpha",
   "second_audit_test.go::TestWatermarkInkStaysInsideItsMargin",
   "second_audit_test.go::TestWatermarkKernedPairStaysInsideItsMargin",
   "second_audit_test.go::TestWatermarkWorkIsBoundedInSum",
@@ -888,12 +887,13 @@ id = "avatar.storage.cleanup"
 upstream = "StorageOptimization::performCleanup, getStorageStatistics, getStorageMetrics"
 status = "diverged"
 core = false
-reason = "performCleanup and getStorageStatistics match PHP in their steps: old files, the largest files down to 80% of the cap, then duplicates, of which the oldest stays; of two with one modification time Go keeps the first in path order, where PHP keeps the later one. A max age of zero removes nothing, where PHP's setMaxFileAge(0) uses now as the cutoff and removes every file older than that moment. Only files with a name the package gives its own files are seen, where PHP's cleanup takes every file of the directory. Files over 8 MiB are never compared; getStorageMetrics has no counterpart, because Stats measures the directory live on every call and nothing is cached under avatar_storage_metrics. Cleanup and Stats stop at the maintenance scan budget. An oversized listing returns an error before any files are removed or totals returned."
+reason = "performCleanup and getStorageStatistics match PHP in their steps: old files, the largest files down to 80% of the cap, then duplicates, of which the oldest stays; of two with one modification time Go keeps the first in path order, where PHP keeps the later one. A max age of zero removes nothing, where PHP's setMaxFileAge(0) uses now as the cutoff and removes every file older than that moment. Only files with a name the package gives its own files are seen, where PHP's cleanup takes every file of the directory. Files over 8 MiB are never compared; getStorageMetrics has no counterpart, because Stats measures the directory live on every call and nothing is cached under avatar_storage_metrics. With an opt-in maintenance scan budget, Cleanup and Stats stop when the budget is exhausted. An oversized listing returns an error before any files are removed or totals returned."
 tests = [
   "laravelavatar/third_audit_test.go::TestCleanupKeepsFilesItDidNotName",
   "laravelavatar/third_audit_test.go::TestCleanupKeepsNamesThePackageCannotWrite",
   "laravelavatar/store_internal_test.go::TestOwnFileNeedsTheExactDirectory",
   "laravelavatar/maintenance_test.go::TestMaintenanceScanBudget",
+  "laravelavatar/maintenance_test.go::TestMaintenanceScanLimitDefaultsToUnbounded",
   "laravelavatar/maintenance_test.go::TestMaintenanceReusesTheScanAtTheLimit",
   "laravelavatar/laravelavatar_test.go::TestStoreCleanupOldQuotaAndDuplicates",
   "laravelavatar/laravelavatar_test.go::TestStoreUnlimitedQuota",
@@ -910,6 +910,7 @@ core = false
 reason = "createAndExport, batchCreateAndExport, exportAllFormats, getAvatarInfo, optimizeStorage and healthCheck run. Go stores a repeated name once and accepts an empty batch; PHP counts every entry and divides by zero on an empty batch, and its batchStoreOptimized stores a repeated name again and writes batch metrics to the cache, which Go does not. PHP's createAndExport stores each responsive size under a file name with a suffixed name, <name>_<size>, in the storage directory; Go stores it as <file id>_<size>.<ext> in the export directory. exportAllFormats returns one Stored per format; PHP returns a URL and a cached URL. apiResponse returns its payload; under Intervention Image 4, PHP's throws an Error, because Image::toPng() no longer exists."
 tests = [
   "laravelavatar/third_audit_test.go::TestAPIFailsWhenTheCapTookAFileItNames",
+  "laravelavatar/maintenance_test.go::TestAPIPreservesCacheHitsWhenQuotaScanExceedsBudget",
   "laravelavatar/third_audit_test.go::TestBatchKeepsAResultWithAFileLeft",
   "laravelavatar/laravelavatar_test.go::TestStoreHDWorkflows",
   "laravelavatar/laravelavatar_test.go::TestStoreInfoAndHealth",

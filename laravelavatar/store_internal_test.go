@@ -57,7 +57,7 @@ func TestQuotaHoldsForACancelledRequest(t *testing.T) {
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	gone, err := store.enforceQuota(cancelled, contextDisk{disk}, []string{p})
+	gone, err := store.enforceQuota(cancelled, contextDisk{disk}, []string{p}, nil, false)
 	if !errors.Is(err, avatar.ErrLimitExceeded) || len(gone) != 1 {
 		t.Fatalf("a cancelled request: gone %q, %v; want the file reported as removed", gone, err)
 	}

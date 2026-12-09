@@ -84,7 +84,7 @@ func settingsFromEnv(env *config.Env) settings {
 		maxBytes:    int64(env.Int("AVATAR_MAX_STORAGE_MB", 500)) << 20,
 		maxAge:      time.Duration(env.Int("AVATAR_MAX_AGE_DAYS", 30)) * 24 * time.Hour,
 		urlTTL:      DefaultURLTTL,
-		scanLimit:   env.Int("AVATAR_MAINTENANCE_SCAN_LIMIT", defaultMaintenanceScanLimit),
+		scanLimit:   env.Int("AVATAR_MAINTENANCE_SCAN_LIMIT", 0),
 		maxRender:   runtime.GOMAXPROCS(0),
 		clock:       time.Now,
 	}
@@ -106,8 +106,8 @@ func (s *settings) validate(cfg *config.Config) error {
 			problems = append(problems, err)
 		}
 	}
-	if s.scanLimit < 1 || s.scanLimit > maxMaintenanceScanLimit {
-		add(fmt.Errorf("%w: AVATAR_MAINTENANCE_SCAN_LIMIT must be within 1..%d", avatar.ErrInvalidOption, maxMaintenanceScanLimit))
+	if s.scanLimit < 0 {
+		add(fmt.Errorf("%w: maintenance scan limit cannot be negative", avatar.ErrInvalidOption))
 	}
 	add(validDirectory(s.exportDir, "export directory"))
 	add(validDirectory(s.directory, "storage directory"))

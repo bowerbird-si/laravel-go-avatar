@@ -124,6 +124,17 @@ func WithMaxBytes(limit int64) Option {
 	}
 }
 
+// WithMaintenanceScanLimit sets how many entries a maintenance scan inspects.
+// Zero leaves scans unbounded, as in PHP, which has no scan-limit setting.
+// A negative limit is invalid.
+// For example, WithMaintenanceScanLimit(4096) bounds scans to 4096 entries.
+func WithMaintenanceScanLimit(limit int) Option {
+	return func(s *settings) error {
+		s.scanLimit = limit
+		return nil
+	}
+}
+
 // WithMaxAge sets how long a stored file may stay before cleanup removes it,
 // PHP's storage.max_age_days. The default is 30 days; zero disables age
 // cleanup. It replaces AVATAR_MAX_AGE_DAYS.

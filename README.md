@@ -170,8 +170,8 @@ and then throw a `TypeError`, because `save()` returns void. All of them work he
   known. Go's `CachedKey` and `CachedURL` resize a copy.
 - Cleanup and `Stats` see only files with a name the package gives its own files; any other file in
   the directory is never counted or removed. PHP's `performCleanup` and `cleanup` take every file.
-  A maintenance scan stops after 4096 listed entries by default. Over the budget, cleanup makes no
-  deletions and stats return no totals. See [cleanup and statistics](docs/storage-and-responses.md#cleanup-and-statistics).
+  Maintenance scans are unbounded by default. Set an optional budget, such as 4096 listed entries,
+  to bound each scan. Over the budget, cleanup makes no deletions and stats return no totals. See [cleanup and statistics](docs/storage-and-responses.md#cleanup-and-statistics).
 - A max age of zero removes nothing, where PHP's `setMaxFileAge(0)` and `cleanup(0)` use now as the
   cutoff and remove every file older than that moment. Of duplicate files with one modification
   time, the first in path order stays, where PHP keeps the later one.
@@ -205,7 +205,8 @@ and then throw a `TypeError`, because `save()` returns void. All of them work he
   only as a single field line.
 - The watermark stays on the image, which is what the PHP method intends: PHP draws it and then
   rebuilds the avatar, which discards it. The text is aligned to its corner, and an image too small
-  for it is an error. The default `opacity` is 0.3 (30% opaque), as in PHP.
+  for it is an error. The default `opacity` of 0.3 matches PHP for opaque colors. Go multiplies by
+  the color's alpha and rejects zero opacity. PHP replaces the alpha and accepts zero.
 - PHP's `exportSpriteSheet` leaks the last variation's style into the avatar it was called on. The Go
   avatars keep theirs, and the sheet is stored as `<name>_sprite.<ext>` in the export directory.
   PHP's `createSpriteSheet` returns a URL. Go's `CreateSpriteSheet` returns a `Stored` result with
@@ -248,7 +249,7 @@ See the [guide](docs/index.md). It covers [styling](docs/styling.md), [output an
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-117 tests · 154 PHP fixtures · 13 fuzz targets (counted by `kit readme`)
+121 tests · 154 PHP fixtures · 13 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

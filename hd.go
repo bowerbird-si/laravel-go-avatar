@@ -76,9 +76,9 @@ func knownPosition(p Position) Position {
 	return BottomRight
 }
 
-// WatermarkOpacity sets the opacity, above 0 and at most 1. PHP's `opacity`
-// option sets the alpha channel directly. Its default of 0.3 is also the
-// default here.
+// WatermarkOpacity multiplies the watermark color's alpha by opacity, which
+// must be greater than 0 and at most 1. The default 0.3 matches PHP for an
+// opaque color. PHP replaces the color's alpha instead and accepts zero.
 func WatermarkOpacity(opacity float64) WatermarkOption {
 	return func(w *Watermark) error {
 		if opacity <= 0 || opacity > 1 || math.IsNaN(opacity) {

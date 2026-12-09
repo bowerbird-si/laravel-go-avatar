@@ -1,11 +1,13 @@
 package laravelavatar
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"iter"
+	"math"
 	"testing"
 	"time"
 
@@ -51,12 +53,9 @@ func (d *countingDisk) Get(_ context.Context, p string) ([]byte, error) {
 }
 
 func TestMaintenanceScanBudget(t *testing.T) {
-	ctx, _ := testApp(t, WithMaxAge(time.Hour), WithMaxBytes(100))
-	s := &Store{svc: serviceOf(ctx)}
-	limit := s.svc.settings.scanLimit
-	if limit != defaultMaintenanceScanLimit {
-		t.Fatalf("scan limit = %d, want the default %d", limit, defaultMaintenanceScanLimit)
-	}
+	const limit = 4096
+	ctx, _ := testApp(t, WithMaxAge(time.Hour), WithMaxBytes(100), WithMaintenanceScanLimit(limit))
+	s := Storage(ctx)
 	for _, ignore := range []int{0, limit * 4} {
 		t.Run(fmt.Sprintf("ignore %d", ignore), func(t *testing.T) {
 			newDisk := func() *countingDisk { return &countingDisk{entries: limit * 4, ignoreBefore: ignore} }
@@ -102,26 +101,144 @@ func TestMaintenanceReusesTheScanAtTheLimit(t *testing.T) {
 	}
 }
 
+func TestMaintenanceScanLimitDefaultsToUnbounded(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts []Option
+	}{
+		{name: "default"},
+		{name: "opt out", opts: []Option{WithMaintenanceScanLimit(0)}},
+		{name: "large budget", opts: []Option{WithMaintenanceScanLimit(math.MaxInt)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := testApp(t, tc.opts...)
+			d := &countingDisk{entries: 4100}
+			stats, err := Storage(ctx).stats(ctx, d)
+			if err != nil || stats.Files != d.entries || d.stats != d.entries {
+				t.Fatalf("stats = %+v, %v, disk work %+v", stats, err, d)
+			}
+		})
+	}
+}
+
+func TestMaintenanceScanBudgetAppliesToCleanupAge(t *testing.T) {
+	ctx, disk := testApp(t, WithMaintenanceScanLimit(1), WithClock(func() time.Time {
+		return time.Now().Add(48 * time.Hour)
+	}))
+	const old = "avatars/0123456789abcdef.png"
+	for _, p := range []string{old, "avatars/other.txt"} {
+		if err := disk.Put(ctx, p, []byte(p)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed, err := Storage(ctx).CleanupAge(ctx, time.Hour)
+	if !errors.Is(err, errMaintenanceScanLimit) || len(removed) != 0 {
+		t.Fatalf("CleanupAge = %v, %v", removed, err)
+	}
+	if ok, err := disk.Exists(ctx, old); err != nil || !ok {
+		t.Fatalf("old export missing after budget error: %v", err)
+	}
+}
+
 func TestScanBudgetDoesNotLetAWritingRequestExceedQuota(t *testing.T) {
-	t.Setenv("AVATAR_MAINTENANCE_SCAN_LIMIT", "1")
-	ctx, disk := testApp(t, WithMaxBytes(4))
+	ctx, disk := testApp(t, WithMaxBytes(4), WithMaintenanceScanLimit(1))
 	s := Storage(ctx)
-	const old = "avatars/old_0123456789abcdef.png"
-	const fresh = "avatars/new_0123456789abcdef.png"
-	if err := disk.Put(ctx, old, []byte("old")); err != nil {
+	existing, err := From(ctx).Create("Existing")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := disk.Put(ctx, fresh, []byte("new")); err != nil {
+	fresh, err := From(ctx).Create("Fresh")
+	if err != nil {
 		t.Fatal(err)
 	}
-	gone, err := s.enforceQuota(ctx, disk, []string{fresh})
-	if !errors.Is(err, errMaintenanceScanLimit) || len(gone) != 1 || gone[0] != fresh {
-		t.Errorf("quota = %v, %v, want a scan limit error and the new file removed", gone, err)
+	oldPath, err := s.storedPath(existing, avatar.PNGFormat, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := disk.Stat(ctx, old); err != nil {
-		t.Errorf("the existing file was not preserved: %v", err)
+	freshPath, err := s.storedPath(fresh, avatar.PNGFormat, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := disk.Stat(ctx, fresh); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("the new file was not removed: %v", err)
+	if err := disk.Put(ctx, oldPath, []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	// The first placement overwrites a pre-existing key. Only the second key
+	// was absent at the start of this operation, so only it can roll back.
+	items, err := s.PutBatch(ctx, []string{"Existing", "Fresh"}, avatar.PNGFormat)
+	if !errors.Is(err, errMaintenanceScanLimit) || len(items) != 1 || items[0].Stored.Path != oldPath {
+		t.Errorf("batch = %v, %v, want the existing key and a scan limit error", items, err)
+	}
+	if _, err := disk.Stat(ctx, oldPath); err != nil {
+		t.Errorf("the existing key was not preserved: %v", err)
+	}
+	if _, err := disk.Stat(ctx, freshPath); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the new key was not rolled back: %v", err)
+	}
+}
+
+func TestCappedWriteChecksTheCleanupLockBeforeWriting(t *testing.T) {
+	ctx, disk := testApp(t, WithMaxBytes(1<<20), WithMaintenanceScanLimit(8))
+	s := Storage(ctx)
+	a, err := From(ctx).Create("New")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.storedPath(a, avatar.PNGFormat, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := s.acquireCleanupLock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if _, err := s.Put(ctx, a, avatar.PNGFormat); !errors.Is(err, ErrCleanupInProgress) {
+		t.Fatalf("Put while cleanup holds the lock = %v, want ErrCleanupInProgress", err)
+	}
+	if ok, err := disk.Exists(ctx, p); err != nil || ok {
+		t.Errorf("Put touched disk without the lock: found %v, error %v", ok, err)
+	}
+}
+
+func TestAPIPreservesCacheHitsWhenQuotaScanExceedsBudget(t *testing.T) {
+	ctx, disk := testApp(t, WithMaxBytes(1<<20), WithMaintenanceScanLimit(1),
+		WithExportDirectory("exports"), WithSizes(avatar.ResponsiveSize{Name: "small", Width: 32, Height: 32}))
+	s := Storage(ctx)
+	a, err := From(ctx).Create("Existing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.API(ctx, a, avatar.PNGFormat, ""); err != nil {
+		t.Fatal(err)
+	}
+	// Make the storage directory over quota and over budget after the first
+	// successful response. The second call should only hit its existing keys.
+	extra := bytes.Repeat([]byte{1}, 1<<20)
+	if err := disk.Put(ctx, "avatars/Other_0123456789abcdef.png", extra); err != nil {
+		t.Fatal(err)
+	}
+	before := map[string][]byte{}
+	for _, dir := range []string{"avatars", "exports"} {
+		for p, err := range disk.AllFiles(ctx, dir) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			before[p], err = disk.Get(ctx, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if len(before) != 3 {
+		t.Fatalf("want stored avatar, responsive export and quota filler, got %d files", len(before))
+	}
+	if _, err := s.API(ctx, a, avatar.PNGFormat, ""); !errors.Is(err, errMaintenanceScanLimit) {
+		t.Fatalf("cached API call = %v, want a scan limit error", err)
+	}
+	for p, want := range before {
+		got, err := disk.Get(ctx, p)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Errorf("cache hit changed or removed %s: %v", p, err)
+		}
 	}
 }

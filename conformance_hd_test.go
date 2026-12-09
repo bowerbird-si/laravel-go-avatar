@@ -390,22 +390,37 @@ func TestExportFiles(t *testing.T) {
 	}
 }
 
-func TestDefaultWatermarkAlpha(t *testing.T) {
-	watermark, err := NewWatermark("H", WatermarkFontSize(32))
-	if err != nil {
-		t.Fatal(err)
+func TestWatermarkAlpha(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts []WatermarkOption
+		want byte
+	}{
+		{name: "default opaque color", want: 77},
+		{name: "translucent color", opts: []WatermarkOption{WatermarkColor("#ffffff80"), WatermarkOpacity(0.3)}, want: 38},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := append([]WatermarkOption{WatermarkFontSize(32)}, tc.opts...)
+			watermark, err := NewWatermark("H", opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const size = 128
+			img := image.NewNRGBA(image.Rect(0, 0, size, size))
+			if err := drawWatermark(img, watermark, &state{width: size, height: size, font: DefaultFont()}); err != nil {
+				t.Fatal(err)
+			}
+			var alpha byte
+			for i := 3; i < len(img.Pix); i += 4 {
+				alpha = max(alpha, img.Pix[i])
+			}
+			if alpha != tc.want {
+				t.Errorf("maximum watermark alpha = %d, want %d", alpha, tc.want)
+			}
+		})
 	}
-	size := 128
-	img := image.NewNRGBA(image.Rect(0, 0, size, size))
-	if err := drawWatermark(img, watermark, &state{width: size, height: size, font: DefaultFont()}); err != nil {
-		t.Fatal(err)
-	}
-	var alpha byte
-	for i := 3; i < len(img.Pix); i += 4 {
-		alpha = max(alpha, img.Pix[i])
-	}
-	if alpha != 77 {
-		t.Errorf("maximum watermark alpha = %d, want 77 (30%% opacity)", alpha)
+	if _, err := NewWatermark("H", WatermarkOpacity(0)); !errors.Is(err, ErrInvalidOption) {
+		t.Errorf("zero opacity = %v, want ErrInvalidOption", err)
 	}
 }
 

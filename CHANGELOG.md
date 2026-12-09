@@ -8,7 +8,7 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Fixed
 
-- Change the default watermark opacity from 0.7 to 0.3, matching laravolt/avatar 8.0.2 for opaque colors.
+- Restore the laravolt/avatar 8.0.2 watermark opacity contract from Intervention’s `withTransparency()`: default to 0.3 and replace the color’s alpha. Go still rejects zero opacity.
 - Sort numeric Gravatar keys using PHP's string-key rules, with deterministic results for equal or contradictory comparisons.
 
 ### Changed

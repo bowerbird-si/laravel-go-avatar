@@ -141,20 +141,16 @@ func causeNote(err error) string {
 	return ""
 }
 
-// store encodes a to p on the disk, creating the directory first. The result
-// carries no URL yet: [Store.close] adds it.
-func (s *Store) store(ctx context.Context, disk *storage.Disk, a avatar.Avatar, format avatar.Format, p string, opts []avatar.EncodeOption) (Stored, error) {
-	data, err := s.encode(ctx, a, format, opts)
-	if err != nil {
-		return Stored{}, err
-	}
+// putEncoded writes the bytes after creating the directory. Recheck a
+// capped writer's lease after any directory I/O, just before sending Put.
+func putEncoded(ctx context.Context, disk *storage.Disk, p string, data []byte, lease *cleanupLease) error {
 	if err := disk.MakeDirectory(ctx, path.Dir(p)); err != nil {
-		return Stored{}, hidePath(err)
+		return hidePath(err)
 	}
-	if err := disk.Put(ctx, p, data); err != nil {
-		return Stored{}, hidePath(err)
+	if lease != nil && !lease.stillOwned(ctx) {
+		return ErrCleanupInProgress
 	}
-	return Stored{Path: p, Hash: a.ContentHash(), Bytes: int64(len(data))}, nil
+	return hidePath(disk.Put(ctx, p, data))
 }
 
 // withURL adds the public URL to a stored file: "" on a disk without public
@@ -217,23 +213,27 @@ type written struct {
 	fresh  bool // absent when this operation wrote it under the cleanup lock
 }
 
-// beginCappedWrite holds the cleanup lock from the existence check through
-// quota enforcement when a scan budget is configured. Without that budget
-// there is no rollback and writes use their usual quota check after writing.
-func (s *Store) beginCappedWrite(ctx context.Context, capped bool) (release func(), locked bool, err error) {
-	if !capped || s.svc.settings.maxBytes <= 0 || s.svc.settings.scanLimit == 0 {
-		return func() {}, false, nil
-	}
-	release, err = s.acquireCleanupLock(ctx)
-	return release, err == nil, err
+func (s *Store) needsWriteLease(capped bool) bool {
+	return capped && s.svc.settings.maxBytes > 0 && s.svc.settings.scanLimit > 0
 }
 
-// rollbackCandidate checks a key only when the operation holds the cleanup
-// lock and all package writers to that key share the lock. Separate export
+// beginCappedWrite takes the cleanup lock only when a capped write might
+// need rollback. Other writes use their usual quota check after writing.
+func (s *Store) beginCappedWrite(ctx context.Context, capped bool) (*cleanupLease, error) {
+	if !s.needsWriteLease(capped) {
+		return nil, nil
+	}
+	return s.acquireCleanupLock(ctx)
+}
+
+// rollbackCandidate checks a key only under an owned lease. Separate export
 // directories are not part of the storage cap.
-func (s *Store) rollbackCandidate(ctx context.Context, disk *storage.Disk, p string, locked bool) (bool, error) {
-	if !locked || !s.ownFile(s.svc.settings.directory, p) {
+func (s *Store) rollbackCandidate(ctx context.Context, disk *storage.Disk, p string, lease *cleanupLease) (bool, error) {
+	if lease == nil || !s.ownFile(s.svc.settings.directory, p) {
 		return false, nil
+	}
+	if !lease.stillOwned(ctx) {
+		return false, ErrCleanupInProgress
 	}
 	exists, err := disk.Exists(ctx, p)
 	return !exists && err == nil, hidePath(err)
@@ -243,28 +243,48 @@ func (s *Store) writeAndClose(ctx context.Context, disk *storage.Disk, placement
 	if len(placements) == 0 {
 		return nil, nil
 	}
-	release, locked, err := s.beginCappedWrite(ctx, capped)
+	// Render one image before locking. Larger operations still stream one
+	// encoded image at a time instead of retaining a whole batch in memory.
+	var first []byte
+	if s.needsWriteLease(capped) {
+		pl := placements[0]
+		var err error
+		first, err = s.encode(ctx, pl.a, pl.format, opts)
+		if err != nil {
+			return nil, fmt.Errorf("avatar: file 1 of %d: %w", len(placements), err)
+		}
+	}
+	lease, err := s.beginCappedWrite(ctx, capped)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	files, err := s.write(ctx, disk, placements, opts, locked)
-	return s.close(ctx, disk, files, err, capped, locked)
+	defer lease.release(ctx)
+	files, err := s.write(ctx, disk, placements, opts, lease, first)
+	return s.close(ctx, disk, files, err, capped, lease)
 }
 
-// write stores every placement, in order, without closing the operation: the
-// files written so far come back with an error that stops it.
-func (s *Store) write(ctx context.Context, disk *storage.Disk, placements []placement, opts []avatar.EncodeOption, locked bool) ([]*written, error) {
+// write stores every placement in order, rendering one at a time unless
+// first already holds the first image. It returns partial results on error.
+func (s *Store) write(ctx context.Context, disk *storage.Disk, placements []placement, opts []avatar.EncodeOption, lease *cleanupLease, first []byte) ([]*written, error) {
 	files := make([]*written, 0, len(placements))
-	for _, pl := range placements {
-		fresh, err := s.rollbackCandidate(ctx, disk, pl.p, locked)
-		var st Stored
+	for i, pl := range placements {
+		data := first
+		first = nil
+		var err error
+		if data == nil {
+			data, err = s.encode(ctx, pl.a, pl.format, opts)
+			if err != nil {
+				return files, fmt.Errorf("avatar: file %d of %d: %w", i+1, len(placements), err)
+			}
+		}
+		fresh, err := s.rollbackCandidate(ctx, disk, pl.p, lease)
 		if err == nil {
-			st, err = s.store(ctx, disk, pl.a, pl.format, pl.p, opts)
+			err = putEncoded(ctx, disk, pl.p, data, lease)
 		}
 		if err != nil {
-			return files, fmt.Errorf("avatar: file %d of %d: %w", len(files)+1, len(placements), err)
+			return files, fmt.Errorf("avatar: file %d of %d: %w", i+1, len(placements), err)
 		}
+		st := Stored{Path: pl.p, Hash: pl.a.ContentHash(), Bytes: int64(len(data))}
 		files = append(files, &written{label: pl.label, stored: st, fresh: fresh})
 	}
 	return files, nil
@@ -275,7 +295,7 @@ func (s *Store) write(ctx context.Context, disk *storage.Disk, placements []plac
 // reported as an error that wraps [avatar.ErrLimitExceeded]. Then the public
 // URLs of the files left are added. It returns the files with every error
 // joined; a file that is not gone was on the disk when the call ended.
-func (s *Store) close(ctx context.Context, disk *storage.Disk, files []*written, err error, capped, locked bool) ([]*written, error) {
+func (s *Store) close(ctx context.Context, disk *storage.Disk, files []*written, err error, capped bool, lease *cleanupLease) ([]*written, error) {
 	if len(files) == 0 {
 		return files, err
 	}
@@ -290,7 +310,7 @@ func (s *Store) close(ctx context.Context, disk *storage.Disk, files []*written,
 			}
 		}
 		var gone []string
-		gone, quotaErr = s.enforceQuota(ctx, disk, paths, rollback, locked)
+		gone, quotaErr = s.enforceQuota(ctx, disk, paths, rollback, lease)
 		if len(gone) > 0 {
 			removed := make(map[string]bool, len(gone))
 			for _, p := range gone {
@@ -351,7 +371,7 @@ type quotaDisk interface {
 // reported. Every step runs under a context of its own: a request cancelled
 // after its file was written must not stop the cleanup, nor hide what it
 // removed.
-func (s *Store) enforceQuota(ctx context.Context, disk quotaDisk, files, rollback []string, locked bool) ([]string, error) {
+func (s *Store) enforceQuota(ctx context.Context, disk quotaDisk, files, rollback []string, lease *cleanupLease) ([]string, error) {
 	if s.svc.settings.maxBytes <= 0 || len(files) == 0 {
 		return nil, nil
 	}
@@ -365,12 +385,15 @@ func (s *Store) enforceQuota(ctx context.Context, disk quotaDisk, files, rollbac
 		return nil, nil
 	}
 	var cleanupErr error
-	if locked {
+	if lease.stillOwned(cleanupCtx) {
 		_, cleanupErr = s.cleanupLocked(cleanupCtx, disk)
 		if errors.Is(cleanupErr, errMaintenanceScanLimit) {
 			// A partial scan cannot establish which old files should go.
 			// Only undo keys we know this operation created under the lock.
 			for _, p := range rollback {
+				if !lease.stillOwned(cleanupCtx) {
+					break
+				}
 				if _, err := deleteFile(cleanupCtx, disk, p); err != nil {
 					cleanupErr = errors.Join(cleanupErr, err)
 				}
@@ -919,15 +942,8 @@ func (s *Store) BatchCreateAndExport(ctx context.Context, names []string, format
 	if err != nil {
 		return out, err
 	}
-	locked := false
-	if len(queue) > 0 {
-		release, acquired, err := s.beginCappedWrite(ctx, true)
-		if err != nil {
-			return out, err
-		}
-		defer release()
-		locked = acquired
-	}
+	var lease *cleanupLease
+	defer func() { lease.release(ctx) }()
 	type group struct {
 		result ExportResult
 		files  []*written
@@ -943,8 +959,16 @@ func (s *Store) BatchCreateAndExport(ctx context.Context, names []string, format
 		}
 		placements, err := s.createAndExportPlacements(p.a, format, opts)
 		var files []*written
+		var first []byte
+		if err == nil && lease == nil && s.needsWriteLease(true) {
+			pl := placements[0]
+			first, err = s.encode(ctx, pl.a, pl.format, opts)
+			if err == nil {
+				lease, err = s.beginCappedWrite(ctx, true)
+			}
+		}
 		if err == nil {
-			files, err = s.write(ctx, disk, placements, opts, locked)
+			files, err = s.write(ctx, disk, placements, opts, lease, first)
 		}
 		if err != nil {
 			writeErr = fmt.Errorf("avatar: name %d of the batch: %w", p.index, err)
@@ -955,7 +979,7 @@ func (s *Store) BatchCreateAndExport(ctx context.Context, names []string, format
 			break
 		}
 	}
-	_, err = s.close(ctx, disk, all, writeErr, true, locked) // the files are marked in place
+	_, err = s.close(ctx, disk, all, writeErr, true, lease) // the files are marked in place
 	stored := 0
 	for _, g := range groups {
 		reportCreateAndExport(&g.result, g.files)
@@ -999,22 +1023,19 @@ func (s *Store) CreateSpriteSheet(ctx context.Context, name string, variations [
 		return Stored{}, err
 	}
 	capped := s.shareDirectories()
-	release, locked, err := s.beginCappedWrite(ctx, capped)
+	lease, err := s.beginCappedWrite(ctx, capped)
 	if err != nil {
 		return Stored{}, err
 	}
-	defer release()
-	fresh, err := s.rollbackCandidate(ctx, disk, p, locked)
+	defer lease.release(ctx)
+	fresh, err := s.rollbackCandidate(ctx, disk, p, lease)
 	if err != nil {
 		return Stored{}, err
 	}
-	if err := disk.MakeDirectory(ctx, s.svc.settings.exportDir); err != nil {
-		return Stored{}, hidePath(err)
+	if err := putEncoded(ctx, disk, p, buf.Bytes(), lease); err != nil {
+		return Stored{}, err
 	}
-	if err := disk.Put(ctx, p, buf.Bytes()); err != nil {
-		return Stored{}, hidePath(err)
-	}
-	files, err := s.close(ctx, disk, []*written{{stored: Stored{Path: p, Bytes: int64(buf.Len())}, fresh: fresh}}, nil, capped, locked)
+	files, err := s.close(ctx, disk, []*written{{stored: Stored{Path: p, Bytes: int64(buf.Len())}, fresh: fresh}}, nil, capped, lease)
 	if err != nil {
 		return Stored{}, err
 	}

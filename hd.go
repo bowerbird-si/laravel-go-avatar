@@ -76,9 +76,9 @@ func knownPosition(p Position) Position {
 	return BottomRight
 }
 
-// WatermarkOpacity multiplies the watermark color's alpha by opacity, which
-// must be greater than 0 and at most 1. The default 0.3 matches PHP for an
-// opaque color. PHP replaces the color's alpha instead and accepts zero.
+// WatermarkOpacity replaces the watermark color's alpha, as PHP's
+// Intervention withTransparency does. The default is 0.3. Go accepts values
+// above 0 and at most 1, while PHP also accepts zero.
 func WatermarkOpacity(opacity float64) WatermarkOption {
 	return func(w *Watermark) error {
 		if opacity <= 0 || opacity > 1 || math.IsNaN(opacity) {
@@ -166,7 +166,7 @@ func drawWatermark(img *image.NRGBA, wm Watermark, st *state) (err error) {
 	if err != nil {
 		return fmt.Errorf("avatar: watermark: %w", err)
 	}
-	c.A = uint8(math.Round(wm.opacity * float64(c.A)))
+	c.A = uint8(math.Round(wm.opacity * 255))
 	face, err := st.font.newFace(fontSize)
 	if err != nil {
 		return fmt.Errorf("avatar: watermark: %w", err)

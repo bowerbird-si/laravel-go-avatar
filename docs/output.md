@@ -51,8 +51,9 @@ png, err := a.Encode(avatar.PNGFormat, avatar.WithWatermark(w))
 By default it sits bottom-right, at 8% of the width in size and 5% of the width from the edge, in
 white at 30% opacity. `WatermarkPosition` takes `TopLeft`, `TopRight`, `BottomLeft`, `BottomRight` or
 `Center`. Use `WatermarkOpacity`, `WatermarkFontSize`, `WatermarkColor` and `WatermarkMargin` to set the
-rest. Go multiplies the color's alpha by opacity. With `#ffffff80` and opacity 0.3, the alpha is
-38/255. PHP replaces the alpha, giving 77/255, and accepts zero opacity. Go requires `(0, 1]`.
+rest. Opacity replaces the color's alpha, as Intervention's `withTransparency()` does in PHP.
+Both `#FFFFFF` and `#ffffff80` use alpha 77/255 at opacity 0.3 and 128/255 at 0.5.
+Go requires `(0, 1]`. PHP also accepts zero.
 The text is aligned to its corner, so it stays inside the image when it fits. An image too small for
 the watermark, or text that does not fit between the margins, is an error that wraps
 `avatar.ErrLimitExceeded`.

@@ -205,8 +205,8 @@ and then throw a `TypeError`, because `save()` returns void. All of them work he
   only as a single field line.
 - The watermark stays on the image, which is what the PHP method intends: PHP draws it and then
   rebuilds the avatar, which discards it. The text is aligned to its corner, and an image too small
-  for it is an error. The default `opacity` of 0.3 matches PHP for opaque colors. Go multiplies by
-  the color's alpha and rejects zero opacity. PHP replaces the alpha and accepts zero.
+  for it is an error. As in PHP, `opacity` replaces the color's alpha and defaults to 0.3.
+  Go rejects zero opacity, which PHP accepts.
 - PHP's `exportSpriteSheet` leaks the last variation's style into the avatar it was called on. The Go
   avatars keep theirs, and the sheet is stored as `<name>_sprite.<ext>` in the export directory.
   PHP's `createSpriteSheet` returns a URL. Go's `CreateSpriteSheet` returns a `Stored` result with
@@ -249,7 +249,7 @@ See the [guide](docs/index.md). It covers [styling](docs/styling.md), [output an
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-121 tests · 154 PHP fixtures · 13 fuzz targets (counted by `kit readme`)
+124 tests · 154 PHP fixtures · 13 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

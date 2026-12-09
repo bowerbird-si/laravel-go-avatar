@@ -397,7 +397,8 @@ func TestWatermarkAlpha(t *testing.T) {
 		want byte
 	}{
 		{name: "default opaque color", want: 77},
-		{name: "translucent color", opts: []WatermarkOption{WatermarkColor("#ffffff80"), WatermarkOpacity(0.3)}, want: 38},
+		{name: "translucent color with default opacity", opts: []WatermarkOption{WatermarkColor("#ffffff80")}, want: 77},
+		{name: "translucent color with explicit opacity", opts: []WatermarkOption{WatermarkColor("#ffffff80"), WatermarkOpacity(0.5)}, want: 128},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := append([]WatermarkOption{WatermarkFontSize(32)}, tc.opts...)

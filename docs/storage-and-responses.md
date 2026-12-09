@@ -136,8 +136,9 @@ Writes still measure quota with a streaming sum. With both a byte cap and a scan
 writes share the cleanup lock and can return `laravelavatar.ErrCleanupInProgress` before writing.
 If a post-write cleanup exceeds the scan budget, the store attempts to roll back only keys that
 the operation created in the capped directory. Cached files and pre-existing exports are not
-rollback candidates. Use the same settings and shared cache lock for every process writing to
-the directory.
+rollback candidates. Rollback stops if the writer cannot confirm that it still owns the lease,
+and the maintenance check uses a fresh lock if the write lease is already stale. Use the same
+settings and a cache that supports shared locks for every process writing to the directory.
 
 ## Reports
 

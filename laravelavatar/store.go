@@ -294,13 +294,18 @@ func items(files []*written) []BatchItem {
 // its own, so it finishes when the request is cancelled.
 const cleanupTimeout = 30 * time.Second
 
+type quotaDisk interface {
+	maintenanceDisk
+	Exists(context.Context, string) (bool, error)
+}
+
 // enforceQuota runs a cleanup when the storage directory is over its cap, and
 // reports which of the just-written files it removed. Without a cap, or under
 // it, nothing happens. A cleanup that failed and a removed file are both
 // reported. Every step runs under a context of its own: a request cancelled
 // after its file was written must not stop the cleanup, nor hide what it
 // removed.
-func (s *Store) enforceQuota(ctx context.Context, disk *storage.Disk, files []string) ([]string, error) {
+func (s *Store) enforceQuota(ctx context.Context, disk quotaDisk, files []string) ([]string, error) {
 	if s.svc.settings.maxBytes <= 0 || len(files) == 0 {
 		return nil, nil
 	}
@@ -316,6 +321,13 @@ func (s *Store) enforceQuota(ctx context.Context, disk *storage.Disk, files []st
 	_, cleanupErr := s.cleanup(cleanupCtx, disk)
 	var gone []string
 	for _, p := range files {
+		if errors.Is(cleanupErr, errMaintenanceScanLimit) {
+			// A partial scan cannot establish which existing files should
+			// go. Undo this write instead of silently exceeding the cap.
+			if _, err := deleteFile(cleanupCtx, disk, p); err != nil {
+				cleanupErr = errors.Join(cleanupErr, err)
+			}
+		}
 		exists, err := disk.Exists(cleanupCtx, p)
 		if err != nil {
 			return gone, errors.Join(cleanupErr, hidePath(err))

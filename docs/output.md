@@ -49,7 +49,7 @@ png, err := a.Encode(avatar.PNGFormat, avatar.WithWatermark(w))
 ```
 
 By default it sits bottom-right, at 8% of the width in size and 5% of the width from the edge, in
-white at 70% opacity. `WatermarkPosition` takes `TopLeft`, `TopRight`, `BottomLeft`, `BottomRight` or
+white at 30% opacity, matching the alpha PHP passes to Intervention. `WatermarkPosition` takes `TopLeft`, `TopRight`, `BottomLeft`, `BottomRight` or
 `Center`; `WatermarkOpacity`, `WatermarkFontSize`, `WatermarkColor` and `WatermarkMargin` set the rest.
 The text is aligned to its corner, so it stays inside the image when it fits. An image too small for
 the watermark, or text that does not fit between the margins, is an error that wraps
@@ -93,6 +93,14 @@ a.Gravatar(map[string]string{"d": "identicon", "r": "pg"})
 ```
 
 The hash is the SHA-256 of the name, lowercased and trimmed, as PHP's `Avatar::toGravatar` builds it.
-The parameters are sorted by key and percent-encoded; PHP concatenates them raw, so there a value with
-`&` or `=` can add or replace a parameter. `a.Gravatar` adds `s`, the avatar's width, unless the
-parameters set their own `s`; `a.GravatarWithoutSize` leaves it out unless they do.
+Keys sort using PHP's string-key rules. Numeric strings such as `9` and `10` compare numerically.
+Non-numeric keys, including `s`, compare bytewise. Go keeps decimal keys as strings where PHP may
+coerce them to integer array keys. For equal numeric comparisons or a contradictory set of keys, Go
+uses a stable insertion sort starting in byte order. That can differ from PHP, which has an
+insertion order and uses its own sort algorithm.
+
+Go percent-encodes keys and values. PHP concatenates them raw, so there a value with `&` or `=` can
+add or replace a parameter. `a.Gravatar` adds `s`, the avatar's width, unless the map already sets
+`s`. `a.GravatarWithoutSize` never adds a default. In either call, an explicit `s` is subject to the
+same limits as any other entry. A map over 128 keys contributes no parameters, and the query retains
+at most 32 entries within 4096 encoded bytes.

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"iter"
 	"math"
 	"path"
 	"slices"
@@ -30,12 +31,19 @@ type fileInfo struct {
 	Modified time.Time
 }
 
-// list returns the files the package could have written under dir, sorted by
-// path, and only those: any other file there is never listed, so it is never
-// counted, deleted or taken for a duplicate.
-func (s *Store) list(ctx context.Context, disk *storage.Disk, dir string) ([]fileInfo, error) {
+// A maintenance scan is all or nothing: a partial listing cannot prove the
+// total size or which copy of a file is the oldest.
+const (
+	defaultMaintenanceScanLimit = 4096
+	maxMaintenanceScanLimit     = 65536
+)
+
+var errMaintenanceScanLimit = fmt.Errorf("%w: maintenance scan budget exhausted", avatar.ErrLimitExceeded)
+
+// list returns a bounded snapshot of files the package could have written.
+func (s *Store) list(ctx context.Context, disk scanDisk, dir string) ([]fileInfo, error) {
 	var files []fileInfo
-	err := s.eachOwnFile(ctx, disk, dir, func(f fileInfo) error {
+	err := s.eachOwnFile(ctx, disk, dir, s.svc.settings.scanLimit, func(f fileInfo) error {
 		files = append(files, f)
 		return nil
 	})
@@ -46,13 +54,27 @@ func (s *Store) list(ctx context.Context, disk *storage.Disk, dir string) ([]fil
 	return files, nil
 }
 
-// eachOwnFile passes every file the package could have written under dir to
-// fn, as the disk lists it. One removed since the listing is skipped.
-func (s *Store) eachOwnFile(ctx context.Context, disk *storage.Disk, dir string, fn func(fileInfo) error) error {
+type scanDisk interface {
+	AllFiles(context.Context, string) iter.Seq2[string, error]
+	Stat(context.Context, string) (storage.Metadata, error)
+}
+
+// eachOwnFile visits files as the disk lists them. A positive budget counts
+// every entry, including ones we don't own and files that disappear before
+// Stat. One lookahead detects exhaustion without inspecting that entry.
+func (s *Store) eachOwnFile(ctx context.Context, disk scanDisk, dir string, limit int, fn func(fileInfo) error) error {
+	seen := 0
 	for p, err := range disk.AllFiles(ctx, dir) {
 		if err != nil {
 			return hidePath(err)
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if limit > 0 && seen == limit {
+			return fmt.Errorf("%w after %d entries", errMaintenanceScanLimit, limit)
+		}
+		seen++
 		if !s.ownFile(dir, p) {
 			continue
 		}
@@ -153,9 +175,9 @@ func isFileID(s string) bool {
 
 // totalBytes sums the sizes of the storage directory's files, reading the
 // listing as a stream, and stops at math.MaxInt64.
-func (s *Store) totalBytes(ctx context.Context, disk *storage.Disk) (int64, error) {
+func (s *Store) totalBytes(ctx context.Context, disk scanDisk) (int64, error) {
 	var total int64
-	err := s.eachOwnFile(ctx, disk, s.svc.settings.directory, func(f fileInfo) error {
+	err := s.eachOwnFile(ctx, disk, s.svc.settings.directory, 0, func(f fileInfo) error {
 		total = addBytes(total, f.Size)
 		return nil
 	})
@@ -176,7 +198,8 @@ func addBytes(total, size int64) int64 {
 // CleanupAge removes the export directory's files older than maxAge, PHP's
 // HDAvatarResponse::cleanup. A maxAge of zero or less removes nothing. Like
 // [Store.Cleanup], it runs under the cleanup lock, and it only sees files
-// the package could have written there; any other file stays.
+// the package could have written there; any other file stays. The same
+// maintenance scan budget applies.
 func (s *Store) CleanupAge(ctx context.Context, maxAge time.Duration) ([]string, error) {
 	if maxAge <= 0 {
 		return nil, nil
@@ -186,7 +209,12 @@ func (s *Store) CleanupAge(ctx context.Context, maxAge time.Duration) ([]string,
 		return nil, err
 	}
 	return s.underCleanupLock(ctx, func() ([]string, error) {
-		return s.removeOlder(ctx, disk, s.svc.settings.exportDir, maxAge)
+		files, err := s.list(ctx, disk, s.svc.settings.exportDir)
+		if err != nil {
+			return nil, err
+		}
+		_, removed, err := s.removeOlder(ctx, disk, files, maxAge)
+		return removed, err
 	})
 }
 
@@ -213,7 +241,7 @@ func (s *Store) underCleanupLock(ctx context.Context, work func() ([]string, err
 
 // deleteFile removes a file that was just listed. One that is gone already
 // counts as not removed.
-func deleteFile(ctx context.Context, disk *storage.Disk, p string) (bool, error) {
+func deleteFile(ctx context.Context, disk maintenanceDisk, p string) (bool, error) {
 	err := disk.Delete(ctx, p)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
@@ -221,31 +249,33 @@ func deleteFile(ctx context.Context, disk *storage.Disk, p string) (bool, error)
 	return err == nil, hidePath(err)
 }
 
-// removeOlder deletes the files of dir modified before now minus maxAge, and
-// returns those it removed.
-func (s *Store) removeOlder(ctx context.Context, disk *storage.Disk, dir string, maxAge time.Duration) ([]string, error) {
+// removeOlder removes expired files and compacts the snapshot to its survivors.
+func (s *Store) removeOlder(ctx context.Context, disk maintenanceDisk, files []fileInfo, maxAge time.Duration) (survivors []fileInfo, removed []string, err error) {
 	if maxAge <= 0 {
-		return nil, nil
-	}
-	files, err := s.list(ctx, disk, dir)
-	if err != nil {
-		return nil, err
+		return files, nil, nil
 	}
 	cutoff := s.svc.settings.clock().Add(-maxAge)
-	var removed []string
+	survivors = files[:0]
 	for _, f := range files {
 		if !f.Modified.Before(cutoff) {
+			survivors = append(survivors, f)
 			continue
 		}
 		gone, err := deleteFile(ctx, disk, f.Path)
 		if err != nil {
-			return removed, err
+			return nil, removed, err
 		}
 		if gone {
 			removed = append(removed, f.Path)
 		}
 	}
-	return removed, nil
+	return survivors, removed, nil
+}
+
+type maintenanceDisk interface {
+	scanDisk
+	Delete(context.Context, string) error
+	Get(context.Context, string) ([]byte, error)
 }
 
 // CleanupReport lists what [Store.Cleanup] removed, in the order it ran.
@@ -263,6 +293,9 @@ type CleanupReport struct {
 // cache store; another that is running returns [ErrCleanupInProgress]. It
 // only sees files the package could have written in the storage directory:
 // any other file there is never counted, removed or taken for a duplicate.
+// If the maintenance scan budget is exceeded, it returns an error wrapping
+// [avatar.ErrLimitExceeded] before deleting anything. The default budget is
+// 4096 listed entries, configurable with AVATAR_MAINTENANCE_SCAN_LIMIT.
 func (s *Store) Cleanup(ctx context.Context) (CleanupReport, error) {
 	disk, err := s.svc.disk(ctx)
 	if err != nil {
@@ -271,74 +304,68 @@ func (s *Store) Cleanup(ctx context.Context) (CleanupReport, error) {
 	return s.cleanup(ctx, disk)
 }
 
-func (s *Store) cleanup(ctx context.Context, disk *storage.Disk) (CleanupReport, error) {
+func (s *Store) cleanup(ctx context.Context, disk maintenanceDisk) (CleanupReport, error) {
 	report := CleanupReport{}
 	_, err := s.underCleanupLock(ctx, func() ([]string, error) {
-		var err error
-		if report.Old, err = s.removeOlder(ctx, disk, s.svc.settings.directory, s.svc.settings.maxAge); err != nil {
+		files, err := s.list(ctx, disk, s.svc.settings.directory)
+		if err != nil {
 			return nil, err
 		}
-		if report.OverQuota, err = s.removeOverQuota(ctx, disk); err != nil {
+		if files, report.Old, err = s.removeOlder(ctx, disk, files, s.svc.settings.maxAge); err != nil {
 			return nil, err
 		}
-		report.Duplicates, err = s.removeDuplicates(ctx, disk)
+		if files, report.OverQuota, err = s.removeOverQuota(ctx, disk, files); err != nil {
+			return nil, err
+		}
+		report.Duplicates, err = s.removeDuplicates(ctx, disk, files)
 		return nil, err
 	})
 	return report, err
 }
 
-// removeOverQuota deletes the largest files of the storage directory until it
-// holds at most 80% of the cap, largest first. Without a cap, or under it,
-// nothing goes.
-func (s *Store) removeOverQuota(ctx context.Context, disk *storage.Disk) ([]string, error) {
+// removeOverQuota deletes the largest files until at most 80% of the cap is
+// left. It returns the surviving files in path order for duplicate detection.
+func (s *Store) removeOverQuota(ctx context.Context, disk maintenanceDisk, files []fileInfo) (survivors []fileInfo, removed []string, err error) {
 	limit := s.svc.settings.maxBytes
 	if limit <= 0 {
-		return nil, nil
-	}
-	files, err := s.list(ctx, disk, s.svc.settings.directory)
-	if err != nil {
-		return nil, err
+		return files, nil, nil
 	}
 	var total int64
 	for _, f := range files {
 		total = addBytes(total, f.Size)
 	}
 	if total <= limit {
-		return nil, nil
+		return files, nil, nil
 	}
-	slices.SortStableFunc(files, func(a, b fileInfo) int {
+	slices.SortFunc(files, func(a, b fileInfo) int {
 		if c := cmp.Compare(b.Size, a.Size); c != 0 {
 			return c // largest first
 		}
 		return strings.Compare(a.Path, b.Path)
 	})
 	target := limit - limit/5
-	var removed []string
-	for _, f := range files {
-		if total <= target {
-			break
-		}
+	for len(files) > 0 && total > target {
+		f := files[0]
 		gone, err := deleteFile(ctx, disk, f.Path)
 		if err != nil {
-			return removed, err
+			return nil, removed, err
 		}
+		// If another process already removed it, it no longer counts either.
+		files = files[1:]
+		total -= f.Size
 		if gone {
-			total -= f.Size
 			removed = append(removed, f.Path)
 		}
 	}
-	return removed, nil
+	slices.SortFunc(files, func(a, b fileInfo) int { return strings.Compare(a.Path, b.Path) })
+	return files, removed, nil
 }
 
 // removeDuplicates deletes files with the same content as a file that comes
 // before them in path order, unless the earlier file is newer: of duplicates,
 // the oldest stays, and of two with one modification time, the first in path
 // order. Files larger than [avatar.MaxDuplicateHashBytes] are not compared.
-func (s *Store) removeDuplicates(ctx context.Context, disk *storage.Disk) ([]string, error) {
-	files, err := s.list(ctx, disk, s.svc.settings.directory)
-	if err != nil {
-		return nil, err
-	}
+func (s *Store) removeDuplicates(ctx context.Context, disk maintenanceDisk, files []fileInfo) ([]string, error) {
 	kept := map[string]fileInfo{}
 	var removed []string
 	for _, f := range files {
@@ -430,7 +457,9 @@ type StorageStats struct {
 }
 
 // Stats measures the storage directory from the disk itself, as PHP's
-// getStorageStatistics reports cached counters.
+// getStorageStatistics reports cached counters. If the maintenance scan
+// budget is exceeded, it returns no totals and an error wrapping
+// [avatar.ErrLimitExceeded].
 func (s *Store) Stats(ctx context.Context) (StorageStats, error) {
 	disk, err := s.svc.disk(ctx)
 	if err != nil {
@@ -439,16 +468,16 @@ func (s *Store) Stats(ctx context.Context) (StorageStats, error) {
 	return s.stats(ctx, disk)
 }
 
-func (s *Store) stats(ctx context.Context, disk *storage.Disk) (StorageStats, error) {
+func (s *Store) stats(ctx context.Context, disk scanDisk) (StorageStats, error) {
 	stats := StorageStats{ByFormat: map[string]int{}, LimitBytes: max(s.svc.settings.maxBytes, 0)}
-	files, err := s.list(ctx, disk, s.svc.settings.directory)
-	if err != nil {
-		return stats, err
-	}
-	for _, f := range files {
+	err := s.eachOwnFile(ctx, disk, s.svc.settings.directory, s.svc.settings.scanLimit, func(f fileInfo) error {
 		stats.Files++
-		stats.Bytes += f.Size
+		stats.Bytes = addBytes(stats.Bytes, f.Size)
 		stats.ByFormat[strings.TrimPrefix(path.Ext(f.Path), ".")]++
+		return nil
+	})
+	if err != nil {
+		return StorageStats{}, err
 	}
 	if stats.LimitBytes > 0 {
 		stats.UsagePercent = percent(stats.Bytes, stats.LimitBytes)

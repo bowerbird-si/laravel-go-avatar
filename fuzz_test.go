@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"net/url"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -340,44 +341,70 @@ func FuzzSanitizeFilename(f *testing.F) {
 	})
 }
 
-// FuzzGravatar checks that a name and a parameter cannot shape the URL beyond
-// its query: the result stays on the Gravatar host, with every byte a URL
-// character.
+// FuzzGravatar exercises key selection, sorting and escaping across maps.
 func FuzzGravatar(f *testing.F) {
+	var many strings.Builder
+	for i := range MaxGravatarInputKeys + 1 {
+		fmt.Fprintf(&many, "%03d=v\n", i)
+	}
 	for _, seed := range [][2]string{
-		{"jane@example.com", "d=404"}, {"a b", "s=99999"}, {"", ""}, {"x", "d=https://a.example/x?a=1&b=2"}, {"\xff", "\x00"},
-		// A key as long as the whole query, and one byte shorter with a value.
+		{"jane@example.com", "d=404\nr=g"}, {"a b", "s=99999"}, {"", ""},
+		{"x", "d=https://a.example/x?a=1&b=2"}, {"\xff", "\x00"},
+		{"x", "10=a\n1a=b\n9=c\n+5=d\n05=e\n1.0=f\n1.00=g"},
+		{"x", "1e309=a\n-1e309=b\n9223372036854775808=c\n 9223372036854775807=d"},
 		{"x", strings.Repeat("x", MaxGravatarQueryBytes)}, {"x", strings.Repeat("x", MaxGravatarQueryBytes-2) + "=v"},
+		{"x", many.String()},
 	} {
 		f.Add(seed[0], seed[1])
 	}
-	f.Fuzz(func(t *testing.T, name, param string) {
-		key, value := param, ""
-		if equal := strings.IndexByte(param, '='); equal >= 0 {
-			key, value = param[:equal], param[equal+1:]
+	f.Fuzz(func(t *testing.T, name, input string) {
+		params := make(map[string]string)
+		count := 0
+		for entry := range strings.SplitSeq(input, "\n") {
+			key, value, _ := strings.Cut(entry, "=")
+			params[key] = value
+			count++
+			if count > MaxGravatarInputKeys {
+				break
+			}
 		}
-		a, err := New()
+		a, err := (Avatar{}).Create(name)
 		if err != nil {
-			t.Fatal(err)
-		}
-		if a, err = a.Create(name); err != nil {
 			if !errors.Is(err, ErrLimitExceeded) {
 				t.Fatalf("Create(%q): %v", name, err)
 			}
 			return
 		}
-		url := a.Gravatar(map[string]string{key: value})
-		if q := strings.IndexByte(url, '?'); q >= 0 && len(url)-q-1 > MaxGravatarQueryBytes {
-			t.Fatalf("a query of %d bytes, over the limit of %d", len(url)-q-1, MaxGravatarQueryBytes)
-		}
-		const prefix = "https://www.gravatar.com/avatar/"
-		const allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:?&=%"
-		if !strings.HasPrefix(url, prefix) {
-			t.Fatalf("Gravatar() = %q", url)
-		}
-		for i := len(prefix); i < len(url); i++ {
-			if !strings.ContainsRune(allowed, rune(url[i])) {
-				t.Fatalf("Gravatar(%q, %q) = %q has %q", name, param, url, url[i])
+		for _, build := range []func(map[string]string) string{a.Gravatar, a.GravatarWithoutSize} {
+			link := build(params)
+			if second := build(params); link != second {
+				t.Fatalf("map iteration changed the URL: %q, %q", link, second)
+			}
+			parsed, err := url.Parse(link)
+			if err != nil || parsed.Scheme != "https" || parsed.Host != "www.gravatar.com" ||
+				parsed.Fragment != "" || !strings.HasPrefix(parsed.Path, "/avatar/") ||
+				len(parsed.Path) != len("/avatar/")+64 || len(parsed.RawQuery) > MaxGravatarQueryBytes {
+				t.Fatalf("URL outside the expected shape: %q, %v", link, err)
+			}
+			if parsed.RawQuery == "" {
+				continue
+			}
+			seen := map[string]bool{}
+			for pair := range strings.SplitSeq(parsed.RawQuery, "&") {
+				keyRaw, valueRaw, ok := strings.Cut(pair, "=")
+				key, keyErr := url.PathUnescape(keyRaw)
+				value, valErr := url.PathUnescape(valueRaw)
+				if !ok || keyErr != nil || valErr != nil || seen[key] || len(seen) == MaxGravatarParams {
+					t.Fatalf("invalid or duplicate parameter in %q", link)
+				}
+				seen[key] = true
+				want, supplied := params[key]
+				if len(params) > MaxGravatarInputKeys {
+					supplied = false
+				}
+				if supplied && value != want || !supplied && (key != "s" || value != fmt.Sprint(a.Width())) {
+					t.Fatalf("unexpected parameter %q=%q in %q", key, value, link)
+				}
 			}
 		}
 	})

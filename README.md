@@ -1,7 +1,7 @@
 # laravel-go-avatar
 
 <!-- kit:badges -->
-[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-go-avatar/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-go-avatar/actions/workflows/ci.yml) [![status: alpha](https://img.shields.io/badge/status-alpha-orange?style=flat)](#status-and-licence) [![Go reference](https://img.shields.io/badge/pkg.go.dev-reference-blue?style=flat&logo=go)](https://pkg.go.dev/github.com/bowerbird-si/laravel-go-avatar) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](https://oss.bowerbird.si/go-avatar/) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%20146%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![Go 1.27](https://img.shields.io/badge/Go-1.27-blue?style=flat&logo=go)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-go-avatar/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-go-avatar/actions/workflows/ci.yml) [![status: alpha](https://img.shields.io/badge/status-alpha-orange?style=flat)](#status-and-licence) [![Go reference](https://img.shields.io/badge/pkg.go.dev-reference-blue?style=flat&logo=go)](https://pkg.go.dev/github.com/bowerbird-si/laravel-go-avatar) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](https://oss.bowerbird.si/go-avatar/) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%20154%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![Go 1.27](https://img.shields.io/badge/Go-1.27-blue?style=flat&logo=go)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
 <!-- /kit:badges -->
 
 Go port of [`laravolt/avatar`](https://github.com/laravolt/avatar): initials-based avatars as SVG, PNG, JPEG and WebP with Gravatar fallback.
@@ -89,10 +89,12 @@ Follows [laravolt/avatar](https://github.com/laravolt/avatar) 8.0.2 (commit `321
 
 | Parity level | Abilities | Covered | Diverged | Planned | PHP fixtures | Last verified |
 | --- | --- | --- | --- | --- | --- | --- |
-| full | 66 | 33 | 33 | 0 | 146 | 2026-12-07 |
+| full | 72 | 34 | 38 | 0 | 154 | 2026-12-09 |
 
 Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/laravel-go-avatar/blob/main/parity.toml), with the tests that cover it or the reason it differs.
 <!-- /kit:parity -->
+
+The last verified date follows the Rust fixture owner's regeneration of the shared PHP fixtures.
 
 ## Differences from PHP
 
@@ -117,7 +119,16 @@ Every ability that differs, with its reason. The parity table counts the covered
   markup.
 - Gravatar query parameters are percent-encoded. PHP concatenates them raw, so a value with `&` or `=`
   can add or replace a parameter. A map with more than 128 keys adds no parameter; otherwise at most
-  32 parameters within 4096 bytes are kept. PHP keeps all.
+  32 parameters within 4096 bytes are kept, including `s`. PHP keeps all.
+  Go sorts keys using PHP's numeric-string comparisons without coercing canonical decimal keys to
+  integer array keys. For equal numeric keys and contradictory comparisons, Go uses stable insertion
+  sort starting in byte order. PHP has an insertion order and uses its own sort for contradictory
+  keys, so those queries can differ.
+- Dimensions are whole pixels within the render limits, and font sizes must be positive, finite and
+  at most 2048 pixels. PHP accepts fractional or non-positive dimensions and emits SVG with font
+  sizes outside that range. Zero height means the width in both.
+- Raw `SVG()` preserves XML-forbidden characters as PHP does. `SafeSVG()` and the Laravel adapter
+  refuse to embed or serve them.
 - There is no string conversion for PHP's `(string)` cast. Call `Base64` or `DataURI(PNGFormat)`.
 
 **Themes, getters and fonts**
@@ -155,9 +166,12 @@ and then throw a `TypeError`, because `save()` returns void. All of them work he
   hashed with SHA-256 into sixteen characters; PHP hashes fewer inputs with md5 and keeps eight.
 - The responsive and batch exports have no timestamp in their names, so exporting again replaces the
   same files. PHP's `exportResponsive`, `batchExport` and `createAndExport` add a timestamp.
-  `getCachedUrl` has none in PHP either.
+  `getCachedUrl` has none in PHP either. It leaves the avatar resized when the requested size is
+  known. Go's `CachedKey` and `CachedURL` resize a copy.
 - Cleanup and `Stats` see only files with a name the package gives its own files; any other file in
   the directory is never counted or removed. PHP's `performCleanup` and `cleanup` take every file.
+  A maintenance scan stops after 4096 listed entries by default. Over the budget, cleanup makes no
+  deletions and stats return no totals. See [cleanup and statistics](docs/storage-and-responses.md#cleanup-and-statistics).
 - A max age of zero removes nothing, where PHP's `setMaxFileAge(0)` and `cleanup(0)` use now as the
   cutoff and remove every file older than that moment. Of duplicate files with one modification
   time, the first in path order stays, where PHP keeps the later one.
@@ -191,10 +205,11 @@ and then throw a `TypeError`, because `save()` returns void. All of them work he
   only as a single field line.
 - The watermark stays on the image, which is what the PHP method intends: PHP draws it and then
   rebuilds the avatar, which discards it. The text is aligned to its corner, and an image too small
-  for it is an error. `opacity` is the real opacity: 0.7 by default, the picture PHP's default
-  `opacity` 0.3 draws.
+  for it is an error. The default `opacity` is 0.3 (30% opaque), as in PHP.
 - PHP's `exportSpriteSheet` leaks the last variation's style into the avatar it was called on. The Go
   avatars keep theirs, and the sheet is stored as `<name>_sprite.<ext>` in the export directory.
+  PHP's `createSpriteSheet` returns a URL. Go's `CreateSpriteSheet` returns a `Stored` result with
+  the path and the URL when the disk has one.
 
 **Framework and settings**
 
@@ -233,7 +248,7 @@ See the [guide](docs/index.md). It covers [styling](docs/styling.md), [output an
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-105 tests · 146 PHP fixtures · 13 fuzz targets (counted by `kit readme`)
+117 tests · 154 PHP fixtures · 13 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

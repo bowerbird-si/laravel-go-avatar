@@ -6,6 +6,17 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+### Fixed
+
+- Draw the default watermark at 30% opacity, matching PHP's alpha setting.
+- Sort numeric Gravatar keys using PHP's string-key rules, with deterministic results for equal or contradictory comparisons.
+
+### Changed
+
+- Bound cleanup and statistics scans to 4096 entries by default. An oversized scan returns an explicit limit error without deleting files or reporting partial totals.
+- Sync all 154 PHP fixtures from the Rust port and extend the public API, adapter, cancellation and fuzz tests.
+- Document the storage disk's trust boundary, the scan limit and the remaining PHP differences.
+
 ## [0.1.0] - 2026-12-08
 
 ### Added

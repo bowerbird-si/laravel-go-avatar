@@ -55,6 +55,7 @@
 * **Mitigation:**
   * `laravelavatar.Store` requires a canonical, relative, non-root directory (rejecting `""`, `.`, `/`, `..`, backslashes, and control bytes). Every path a cleanup lists is checked to lie under that directory; size names that become part of a file name must be 1 to 64 letters, digits, `-` or `_`, when the application boots and again in every call that takes one; and every file path is checked to lie inside its directory before it is used. `Cleanup`, `CleanupAge` and `Stats` see only files with a name the package gives its own files (`<name>_<file id>.<ext>` in the storage directory, `<file id>[_<size>].<ext>` and `<name>_sprite.<ext>` with a raster extension in the export directory) that lie directly in one of the two directories: any other file under them, in a subdirectory of either or elsewhere, is never counted, deleted or hashed, so a planted link to another directory costs at most files with such names. The directories are still the application's: give the package ones that nothing else writes.
   * Duplicate cleanup bounds content hashing (`MaxDuplicateHashBytes = 8 MiB`), keeps the oldest object and, of two with one modification time, the first in path order, and counts only files it deleted. `Cleanup` and `CleanupAge` take a lock in the application's cache store (`avatar-storage-cleanup`, a ten-minute lease that is not renewed), so one cleanup runs at a time across the processes that share the store; another that starts meanwhile returns `ErrCleanupInProgress`. A cleanup that a write starts runs under a context of its own, so it finishes when the request is cancelled, for at most 30 seconds.
+  * Maintenance inspects a configured maximum number of entries (4096 by default) and stats no more than that. Cleanup uses one bounded snapshot. An over-budget listing produces no deletions or partial statistics. This bounds package work, not the driver's internal listing buffer. When an over-cap write hits the scan budget, the package attempts to remove that operation's new writes and reports the limit error.
   * Every writer creates or places everything it can before the first file, and returns the files it wrote together with an error that stops it midway. When the storage directory is over its cap after a write, a cleanup runs, and a file of that call which it removed is an error that wraps `ErrLimitExceeded`: a result without an error names a file that was on the disk when the call returned. Writes to an export directory that overlaps the storage directory count for the cap.
   * `Store.CachedKey` and `Store.CachedOrStore` name a file by a file id (everything the avatar renders, the format and the encode options), so a hit can only name the file the request itself would store; a hit gets the checks a write gets, and still checks that the file exists; URLs are resolved per request. A stored SVG is read back before it answers and must hold exactly the avatar's own safe markup; raster files are not read back. That check narrows the window in which a replaced file could be served; a disk that others can write to is outside the package's control.
   * `laravelavatar.Base64` and `avatarBase64` treat JSON decode errors on cache entries as misses (separately from backend transport errors). An entry's length is bounded before anything is decoded from it, and it is accepted only as a `data:image/png;base64,` URI of an intact PNG before it becomes a `template.URL`: the signature; IHDR, one or more IDAT and IEND and no other chunk; each chunk's CRC; a size the renderer can produce, 8-bit RGB or RGBA without interlacing; and one zlib stream, read a row at a time within the announced size, that inflates to exactly the image's bytes with a filter byte of 0 to 4 on every row, ends with its checksum, and is followed by no compressed byte.
@@ -81,8 +82,22 @@ Native Go fuzz targets. `go test` runs their seeds; the committed corpora are un
 * `FuzzParseColor`: colors through the parser and the renderer.
 * `FuzzParseFont`: arbitrary bytes through the font parser, seeded with the whole bundled font. A font that parses renders.
 * `FuzzSanitizeFilename`: a file name never leaves its directory and is never empty.
-* `FuzzGravatar`: a name and a parameter cannot shape the URL beyond its query.
+* `FuzzGravatar`: a name and multiple parameters cannot shape the URL beyond its query. It checks deterministic sorting, percent encoding, duplicate keys and output limits.
 * `FuzzRaster`: every size and name through the renderer and the PNG encoder.
 * `FuzzStorageName`, `FuzzStorageDirectory` (`laravelavatar`): the storage file name, and the directory the cleanup follows.
 * `FuzzCachedPNG` (`laravelavatar`): the cache's own decoder. An entry it accepts is an intact PNG within the bounds, one that decodes with all its pixels; one over the size bound is refused before it is decoded.
 * `FuzzETagMatches` (`laravelavatar`): the `If-None-Match` list. A malformed list never matches, nothing over the limits does, and a proper single element matches itself.
+
+
+On 2026-12-09 the multi-key `FuzzGravatar` target passed a 15-second run with 33,419 executions.
+The other 0.1.1 targets were run with their committed and built-in seeds, not with longer fuzzing.
+A seed-only coverage run (`go test -run='^Fuzz' -coverprofile=coverage.out ./...`) showed that
+the seeds do not reach:
+
+- the literal string fallback for same-side Gravatar integer overflow ties or equal infinities,
+  or both directions of integer-versus-overflow comparisons. The ordered-pair unit tests pin those;
+- the email matcher's step-budget exhaustion and several escaped-quote unit forms;
+- font input over the byte limit, or the branches that load fonts through a filesystem;
+- cached PNG chunks that are out of order, and inflated image rows that are short or have an
+  invalid filter. The seeds do not drive the cache backend, HTTP conditional response logic or
+  storage cleanup. Unit and integration tests cover those paths separately.

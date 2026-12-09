@@ -327,8 +327,13 @@ func TestSanitizeFilenameReadsABoundedPrefix(t *testing.T) {
 	if SanitizeFilename(name[:192]) != want || got != want {
 		t.Errorf("a long name gives %q, want %q: the result must come from its first bytes", got, want)
 	}
-	if len(SanitizeFilename(name)) > 100 {
-		t.Error("the file name is longer than 100 bytes")
+	// The first byte of a multibyte rune is just inside the budget, the
+	// rest outside it. One suffix would complete it if read past the cut.
+	prefix := "a" + strings.Repeat(".", 189) + "b" + "\xe2"
+	for _, suffix := range []string{"\x82\xac", "zz"} {
+		if got := SanitizeFilename(prefix + suffix); got != "a.b" {
+			t.Errorf("a suffix beyond the byte budget changed the result: %q", got)
+		}
 	}
 }
 
@@ -359,11 +364,13 @@ func TestWatermarkWorkIsBoundedInSum(t *testing.T) {
 }
 
 func TestFormatNamesAreBounded(t *testing.T) {
-	if _, err := ParseFormat(strings.Repeat(" PNG ", 1000)); !errors.Is(err, ErrUnsupportedFormat) {
-		t.Errorf("a long format name: %v, want an error that wraps ErrUnsupportedFormat", err)
+	// Without the pre-trim limit, both strings become the same valid format.
+	padded := strings.Repeat(" ", MaxFormatNameBytes-len("PnG")) + "PnG"
+	if got, err := ParseFormat(padded); err != nil || got != PNGFormat {
+		t.Errorf("a padded name at the byte limit: %v, %v", got, err)
 	}
-	if got, err := ParseFormat(" PnG "); err != nil || got != PNGFormat {
-		t.Errorf("a padded format name: %v, %v", got, err)
+	if _, err := ParseFormat(padded + " "); !errors.Is(err, ErrUnsupportedFormat) {
+		t.Errorf("a valid format padded past the byte limit: %v, want ErrUnsupportedFormat", err)
 	}
 }
 
@@ -569,17 +576,38 @@ func TestWatermarkInkStaysInsideItsMargin(t *testing.T) {
 }
 
 func TestThemeListMayHoldTheWildcard(t *testing.T) {
-	base, err := New(Backgrounds("#123456"), AddTheme("dark", Backgrounds("#000000")))
+	base, err := New(
+		AddTheme("red", Backgrounds("#ff0000")),
+		AddTheme("green", Backgrounds("#00ff00")),
+		AddTheme("blue", Backgrounds("#0000ff")),
+	)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		selected []string
+		order    []string
+	}{
+		{[]string{"blue", "red", "green"}, []string{"#0000ff", "#ff0000", "#00ff00"}},
+		// The first blue stays first. Each wildcard then expands in
+		// registration order without duplicating an already included theme.
+		{[]string{"blue", "*", "green", "*"}, []string{"#0000ff", "#ff0000", "#00ff00"}},
+		{[]string{"*", "blue", "*"}, []string{"#ff0000", "#00ff00", "#0000ff"}},
+	} {
+		for _, name := range []string{"B", "C", "A", "E", "F", "D"} {
+			a, err := base.Create(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			themed, err := a.With(Theme(tc.selected...))
+			if want := tc.order[int(name[0])%3]; err != nil || themed.Background() != want {
+				t.Errorf("Theme(%q) for %q: %v, background %s, want %s", tc.selected, name, err, themed.Background(), want)
+			}
+		}
 	}
 	a, err := base.Create("A")
 	if err != nil {
 		t.Fatal(err)
-	}
-	expanded, err := a.With(Theme("*", "dark"))
-	if err != nil || expanded.Background() != "#000000" {
-		t.Errorf(`With(Theme("*", "dark")): %v, background %s; want the registered theme`, err, expanded.Background())
 	}
 	if _, err := a.With(Theme("*")); !errors.Is(err, ErrUnknownTheme) {
 		t.Errorf(`With(Theme("*")): %v, want an error that wraps ErrUnknownTheme`, err)

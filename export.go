@@ -22,9 +22,10 @@ import (
 // of the name: the result is at most 100 bytes, and nothing beyond them can
 // change it.
 func SanitizeFilename(name string) string {
+	name = name[:min(len(name), 192)]
 	var b strings.Builder
-	b.Grow(min(len(name), 192))
-	for i := 0; i < len(name) && i < 192; {
+	b.Grow(len(name))
+	for i := 0; i < len(name); {
 		r, size := utf8.DecodeRuneInString(name[i:])
 		switch {
 		case r == utf8.RuneError && size <= 1, r < 0x20 || r == 0x7f, r == '\\', r == '/', r == ':', r == '*', r == '?', r == '"', r == '<', r == '>', r == '|':

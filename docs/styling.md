@@ -142,7 +142,8 @@ ignores it there.
 three HD themes of the PHP package's HD configuration: `ultra-hd`, `retina` and `material-hd`. Each
 sets a size and a font size as well as colors; apply one with `avatar.Theme`.
 
-Attributes fixed with `Avatar.With` stay fixed when a theme is selected later.
+Attributes fixed with `Avatar.With` stay fixed when a theme is selected later. PHP replaces them
+with the theme's values. See the [README's differences from PHP](../README.md#differences-from-php).
 
 ## In a template
 

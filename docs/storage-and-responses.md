@@ -66,7 +66,7 @@ the initials length, the responsive flag or another JPEG quality, gives another 
 | `store.ExportAllFormats(ctx, a, opts...)` | The avatar as PNG, JPEG and WebP. Returns them by format. |
 | `store.CreateAndExport(ctx, name, format, opts...)` | The avatar and each responsive size, with metadata about it. |
 | `store.BatchCreateAndExport(ctx, names, format, opts...)` | The same for many names. |
-| `store.CreateSpriteSheet(ctx, name, variations, format)` | The variations side by side in one image. |
+| `store.CreateSpriteSheet(ctx, name, variations, format)` | The variations side by side in one image. Returns a `Stored` result with its path and, on a public disk, its URL. |
 
 A size is one of the [responsive sizes](configuration.md#responsive-sizes). A size that is not one of
 them changes nothing, as in PHP; a size name that could not be part of a file name is an error.
@@ -90,7 +90,9 @@ request would store; a cached location whose file is gone makes it store the ava
 
 A stored SVG is read back before `CachedKey`, `CachedURL` or `CachedOrStore` answers it, and must hold
 the avatar's own safe markup, after the checks a write gets; one that does not is an error that wraps
-`avatar.ErrUnsafeSVG`. Raster files are not read back.
+`avatar.ErrUnsafeSVG`. Raster files are not read back. Your application must protect the disk and
+its directories from other writers. The SVG check cannot prevent a replacement between validation
+and serving.
 
 ## Cleanup and statistics
 
@@ -114,7 +116,21 @@ while another cleanup holds it, they return `laravelavatar.ErrCleanupInProgress`
 minutes and is not renewed.
 
 `Cleanup`, `CleanupAge` and `Stats` see only files with a name this package gives its own files; any
-other file in the directory is left alone and not counted. A max age of zero or less removes nothing.
+other file in the directory is left alone and not counted. Give the package dedicated directories
+that nothing else writes to. Cleanup deletes by age, size and duplicate contents among files it
+recognizes as its own. A max age of zero or less removes nothing.
+
+A maintenance call inspects at most 4096 listed entries by default, including ignored entries, plus
+one lookahead to tell whether the listing is complete. It makes at most one stat call per inspected
+entry. `Cleanup` reuses that scan for all three steps. `Stats` accumulates totals without sorting.
+If the budget runs out, the call returns an error wrapping `avatar.ErrLimitExceeded` and neither
+deletes files nor reports partial totals. Raise `AVATAR_MAINTENANCE_SCAN_LIMIT` (up to 65536), or prune
+the directory, before retrying. The limit applies to entries yielded to the package. A storage
+driver can buffer its own listing first, as Laravel for Go's local disk does per directory.
+
+Writes still measure quota with a streaming sum. If a write goes over quota and maintenance cannot
+complete within its scan budget, the store attempts to remove that call's new writes and reports the
+limit error.
 
 ## Reports
 

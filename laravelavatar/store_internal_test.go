@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"iter"
 	"net/url"
 	"strings"
 	"testing"
@@ -56,13 +57,38 @@ func TestQuotaHoldsForACancelledRequest(t *testing.T) {
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	gone, err := store.enforceQuota(cancelled, disk, []string{p})
+	gone, err := store.enforceQuota(cancelled, contextDisk{disk}, []string{p})
 	if !errors.Is(err, avatar.ErrLimitExceeded) || len(gone) != 1 {
 		t.Fatalf("a cancelled request: gone %q, %v; want the file reported as removed", gone, err)
 	}
 	if exists, _ := disk.Exists(context.WithoutCancel(ctx), p); exists {
 		t.Error("the file over the cap is still there")
 	}
+}
+
+// contextDisk makes the local disk honor cancellation at the steps used to
+// measure quota, delete a file and report its removal.
+type contextDisk struct{ *storage.Disk }
+
+func (d contextDisk) AllFiles(ctx context.Context, dir string) iter.Seq2[string, error] {
+	if err := ctx.Err(); err != nil {
+		return func(yield func(string, error) bool) { yield("", err) }
+	}
+	return d.Disk.AllFiles(ctx, dir)
+}
+
+func (d contextDisk) Delete(ctx context.Context, path string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return d.Disk.Delete(ctx, path)
+}
+
+func (d contextDisk) Exists(ctx context.Context, path string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return d.Disk.Exists(ctx, path)
 }
 
 // TestACachedSVGHitGetsTheChecksOfAWrite lays a file and a cache entry for an

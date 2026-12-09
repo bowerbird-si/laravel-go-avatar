@@ -22,8 +22,12 @@ const (
 
 // Gravatar returns the Gravatar URL for the avatar's raw name, matching PHP's
 // Avatar::toGravatar($param). It hashes the ASCII-lowercased, PHP-trimmed name with
-// SHA-256, includes s=<width> unless overridden in params, sorts parameters by key,
-// and RFC 3986 percent-encodes keys and values. Unlike PHP, the query is bounded:
+// SHA-256, includes s=<width> unless overridden in params, and RFC 3986
+// percent-encodes keys and values. It orders keys by PHP's numeric-string
+// rules without converting canonical decimal keys to PHP array integers.
+// Go maps have no insertion order, so equal comparisons and contradictory
+// key sets use a stable insertion sort starting in byte order.
+// Unlike PHP, the query is bounded:
 // a map with more than [MaxGravatarInputKeys] keys adds no parameter, and
 // otherwise at most [MaxGravatarParams] parameters whose encoded form is at most
 // [MaxGravatarQueryBytes] are kept, in key order, and the rest are left out.
@@ -33,7 +37,8 @@ func (a Avatar) Gravatar(params map[string]string) string {
 }
 
 // GravatarWithoutSize returns the Gravatar URL without automatically adding s=<width>.
-// Any explicit "s" entry in params is still emitted.
+// An explicit "s" entry is subject to the same 128 input keys, 32 parameters,
+// and 4096 encoded query bytes as any other entry.
 func (a Avatar) GravatarWithoutSize(params map[string]string) string {
 	resolved := a.resolved()
 	return buildGravatarURL(resolved.name, 0, false, params)
@@ -53,12 +58,9 @@ func buildGravatarURL(name string, width int, includeSize bool, params map[strin
 	if len(params) > MaxGravatarInputKeys {
 		params = nil
 	}
-	// The parameters are read in key order, and only as many as a query can
-	// hold are ever collected; each is escaped only within the bytes left, so
-	// a long key or value from a request costs a look at its length, not a copy.
-	keys := firstKeys(params, MaxGravatarParams, MaxGravatarQueryBytes)
 	_, sizeGiven := params["s"]
 	withSize := includeSize && width != 0 && !sizeGiven
+	keys := sortedGravatarKeys(params, withSize)
 	budget, kept := MaxGravatarQueryBytes, 0
 	write := func(key, value string) bool {
 		if kept >= MaxGravatarParams {
@@ -92,19 +94,14 @@ func buildGravatarURL(name string, width int, includeSize bool, params map[strin
 		kept++
 		return true
 	}
-	for _, k := range keys {
-		if withSize && k > "s" {
-			withSize = false
-			if !write("s", strconv.Itoa(width)) {
-				return b.String()
-			}
+	for _, key := range keys {
+		value := params[key]
+		if key == "s" && withSize {
+			value = strconv.Itoa(width)
 		}
-		if !write(k, params[k]) {
-			return b.String()
+		if !write(key, value) {
+			break
 		}
-	}
-	if withSize {
-		write("s", strconv.Itoa(width))
 	}
 	return b.String()
 }
@@ -173,24 +170,30 @@ func escapeWithin(s string, limit int) (string, bool) {
 	return b.String(), true
 }
 
-// firstKeys returns up to n keys of params in key order without collecting the
-// map: a key longer than limit, which no query can hold, is passed over
-// unread, and no more than n keys are kept at any time.
-func firstKeys(params map[string]string, n, limit int) []string {
-	keys := make([]string, 0, min(n, len(params)))
-	for k := range params {
-		if len(k) > limit {
-			continue
+// sortedGravatarKeys bounds both the key count and bytes examined before sorting.
+func sortedGravatarKeys(params map[string]string, withSize bool) []string {
+	keys := make([]string, 0, len(params)+1)
+	for key := range params {
+		if len(key) <= MaxGravatarQueryBytes {
+			keys = append(keys, key)
 		}
-		i, _ := slices.BinarySearch(keys, k)
-		if i == n {
-			continue // larger than every key kept
+	}
+	if withSize {
+		keys = append(keys, "s")
+	}
+	slices.Sort(keys)
+	numbers := make([]gravatarNumber, len(keys))
+	for i, key := range keys {
+		numbers[i] = parseGravatarNumber(key)
+	}
+	// The PHP comparison can have cycles, e.g. 10 < 1a < 9 < 10.
+	// An insertion sort seeded in byte order is stable and deterministic
+	// without requiring a strict weak ordering from that comparison.
+	for i := 1; i < len(keys); i++ {
+		for j := i; j > 0 && compareGravatarKeys(keys[j-1], keys[j], numbers[j-1], numbers[j]) > 0; j-- {
+			keys[j-1], keys[j] = keys[j], keys[j-1]
+			numbers[j-1], numbers[j] = numbers[j], numbers[j-1]
 		}
-		if len(keys) < n {
-			keys = append(keys, "")
-		}
-		copy(keys[i+1:], keys[i:])
-		keys[i] = k
 	}
 	return keys
 }

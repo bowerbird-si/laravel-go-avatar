@@ -496,8 +496,16 @@ func TestStoreHDWorkflows(t *testing.T) {
 			avatar.Dimension(32, 32), avatar.FontSize(14), avatar.Background(color)))
 	}
 	sheet, err := store.CreateSpriteSheet(ctx, "Sprite User", variations, avatar.PNGFormat)
-	if err != nil || storedDims(t, ctx, sheet) != "96x32" {
-		t.Errorf("sprite sheet: %v %s", err, map[bool]string{true: storedDims(t, ctx, sheet)}[err == nil])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dims := storedDims(t, ctx, sheet); dims != "96x32" || !strings.HasSuffix(sheet.URL, "_sprite.png") {
+		t.Errorf("sprite sheet: dimensions %s, URL %q", dims, sheet.URL)
+	}
+	for i, want := range []string{"#ff0000", "#00ff00", "#0000ff"} {
+		if variations[i].Background() != want || variations[i].Width() != 32 {
+			t.Errorf("sprite export changed variation %d to %s at width %d", i, variations[i].Background(), variations[i].Width())
+		}
 	}
 }
 
@@ -507,6 +515,7 @@ func TestStoreCachedKeyReusesItsFile(t *testing.T) {
 	ctx := app.Context()
 	store := laravelavatar.Storage(ctx)
 	a := create(ctx, "Jane Doe")
+	width, height, fontSize := a.Width(), a.Height(), a.FontSize()
 
 	first, err := store.CachedKey(ctx, a, avatar.PNGFormat, "small")
 	if err != nil {
@@ -531,6 +540,9 @@ func TestStoreCachedKeyReusesItsFile(t *testing.T) {
 	url, err := store.CachedURL(ctx, a, avatar.PNGFormat, "small")
 	if err != nil || !strings.HasSuffix(url, "_small.png") {
 		t.Errorf("CachedURL = %q, %v", url, err)
+	}
+	if a.Width() != width || a.Height() != height || a.FontSize() != fontSize {
+		t.Errorf("cached export resized the original avatar: %dx%d, font size %v", a.Width(), a.Height(), a.FontSize())
 	}
 	// A size that is no responsive size only names the file, as in PHP.
 	unsized, err := store.CachedKey(ctx, a, avatar.PNGFormat, "medium")

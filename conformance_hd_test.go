@@ -376,8 +376,8 @@ func TestExportFiles(t *testing.T) {
 	if _, err := NewWatermark("x", WatermarkMargin(-1)); !errors.Is(err, ErrInvalidOption) {
 		t.Errorf("a negative margin: %v", err)
 	}
-	// PHP's default `opacity` 0.3 is a transparency, so its watermark is 70% opaque.
-	if watermark.opacity != 0.7 {
+	// PHP's default `opacity` 0.3 sets alpha directly, so its watermark is 30% opaque.
+	if watermark.opacity != 0.3 {
 		t.Errorf("the default opacity is %v", watermark.opacity)
 	}
 	defaultKey, err := EncodeFingerprint(WithWatermark(watermark))
@@ -387,6 +387,25 @@ func TestExportFiles(t *testing.T) {
 	flushKey, err := EncodeFingerprint(WithWatermark(flush))
 	if err != nil || flushKey == defaultKey {
 		t.Errorf("a 5%% margin and no margin share the key %q: %v", flushKey, err)
+	}
+}
+
+func TestDefaultWatermarkAlpha(t *testing.T) {
+	watermark, err := NewWatermark("H", WatermarkFontSize(32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := 128
+	img := image.NewNRGBA(image.Rect(0, 0, size, size))
+	if err := drawWatermark(img, watermark, &state{width: size, height: size, font: DefaultFont()}); err != nil {
+		t.Fatal(err)
+	}
+	var alpha byte
+	for i := 3; i < len(img.Pix); i += 4 {
+		alpha = max(alpha, img.Pix[i])
+	}
+	if alpha != 77 {
+		t.Errorf("maximum watermark alpha = %d, want 77 (30%% opacity)", alpha)
 	}
 }
 

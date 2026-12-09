@@ -4,6 +4,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -317,19 +320,20 @@ func TestSVGThroughTheExportedAPI(t *testing.T) {
 		id := c.member("id").string()
 		t.Run(id, func(t *testing.T) {
 			in, expected := c.member("input"), c.member("expected")
-			for _, op := range in.member("ops").list() {
-				if name := op.member("op").string(); name == "svg_float_sweep" || name == "svg_malformed_utf8_sweep" {
-					t.Skip("the sweeps have their own tests")
-				}
-			}
 			a, err := publicBase(in)
 			if err != nil {
 				t.Fatal(err)
 			}
 			for _, op := range in.member("ops").list() {
 				name := op.member("op").string()
-				if name == "toSvg" {
+				switch name {
+				case "toSvg":
 					continue
+				case "svg_float_sweep":
+					assertPublicFontSizeSweep(t, a, op.member("values").list(), expected.member("value").list())
+					return
+				case "svg_malformed_utf8_sweep":
+					t.Skip("the replay harness covers malformed UTF-8 bytes")
 				}
 				if a, err = publicApply(a, op); err != nil {
 					if r, ok := refusalOf(id, name); ok && r.op == name && errors.Is(err, ErrInvalidShape) {
@@ -340,5 +344,126 @@ func TestSVGThroughTheExportedAPI(t *testing.T) {
 			}
 			assertPHPOutput(t, expected, []byte(a.SVG()))
 		})
+	}
+}
+
+func assertPublicFontSizeSweep(t *testing.T, a Avatar, inputs, expected []*ordered) {
+	t.Helper()
+	if len(expected) != len(inputs)+1 {
+		t.Fatalf("font sweep has %d values and %d expected results", len(inputs), len(expected))
+	}
+	for i, entry := range expected {
+		value := math.Copysign(0, -1) // the oracle records the final input as "-0.0"
+		if i < len(inputs) {
+			value = inputs[i].number()
+		}
+		sized, err := a.With(FontSize(value))
+		if value <= 0 || value > MaxDimension {
+			if !errors.Is(err, ErrInvalidOption) {
+				t.Errorf("PHP emits font-size %v, Go should reject it: %v", value, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("FontSize(%v): %v", value, err)
+		}
+		if got, want := sized.SVG(), entry.member("svg").string(); got != want {
+			t.Errorf("FontSize(%v) SVG differs from PHP\nGo:  %s\nPHP: %s", value, got, want)
+		}
+	}
+}
+
+// PHP replaces the width, height and font size with those of the selected
+// theme after either setTheme or create. Go keeps explicit With settings.
+func TestPublicCreateAndThemeKeepFixedAttributes(t *testing.T) {
+	base, err := New(AddTheme("compact", Size(24), FontSize(9)), AddTheme("wide", Size(80), FontSize(30)), Theme("compact"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := base.Create("Jane Doe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Width() != 24 || first.FontSize() != 9 {
+		t.Fatal("the first theme was not applied")
+	}
+	fixed, err := first.With(Dimension(60, 75), FontSize(21.25), Chars(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	themed, err := fixed.With(Theme("wide"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := themed.Create("Alice Smith")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []Avatar{themed, created} {
+		if a.Width() != 60 || a.Height() != 75 || a.FontSize() != 21.25 || a.Chars() != 1 ||
+			!strings.Contains(a.SVG(), `width="60" height="75"`) ||
+			!strings.Contains(a.SVG(), `font-size="21.25"`) {
+			t.Errorf("a later theme or Create lost the fixed settings: %s", a.SVG())
+		}
+	}
+	if created.Initials() != "A" || themed.Initials() != "J" {
+		t.Errorf("Create selected initials %q and changed the original to %q", created.Initials(), themed.Initials())
+	}
+}
+
+func TestPublicDimensionsRejectPHPOnlyValues(t *testing.T) {
+	for _, size := range [][2]int{{0, 100}, {-1, 100}, {100, -1}, {MaxDimension + 1, 100}} {
+		if _, err := (Avatar{}).With(Dimension(size[0], size[1])); !errors.Is(err, ErrInvalidDimension) {
+			t.Errorf("Dimension(%d, %d) = %v, want ErrInvalidDimension", size[0], size[1], err)
+		}
+	}
+	square, err := (Avatar{}).With(Dimension(31, 0))
+	if err != nil || !strings.Contains(square.SVG(), `width="31" height="31"`) {
+		t.Errorf("zero height must use the width: %v, %s", err, square.SVG())
+	}
+}
+
+func TestPublicSetCharsFixtures(t *testing.T) {
+	for _, id := range []string{
+		"initials-single-word-chars-1", "initials-single-word-chars-negative",
+		"initials-control-only-vertical-tab", "initials-control-only-vertical-tab-chars-1",
+		"initials-control-only-vertical-tab-ascii", "initials-control-only-nul",
+		"initials-control-only-nbsp", "initials-control-between-words-rtl",
+		"initials-email-mixed-case-local-part",
+	} {
+		t.Run(id, func(t *testing.T) {
+			in, expected := fixtureCase(t, "initials", id)
+			a, err := (Avatar{}).Create(in.member("name").string())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a, err = a.With(Chars(in.member("length").integer()), Uppercase(in.member("uppercase").boolean()),
+				ASCII(in.member("ascii").boolean()), RTL(in.member("rtl").boolean()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := a.Initials(), expected.member("value").string(); got != want {
+				t.Errorf("Initials() = %q, PHP %q", got, want)
+			}
+		})
+	}
+}
+
+func TestPublicEmptyNamePicksFromThePalette(t *testing.T) {
+	in, expected := fixtureCase(t, "selection", "selection-empty-name-membership")
+	base, err := publicBase(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := base.Create("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	palette := in.member("config")
+	want := expected.member("value")
+	if slices.Contains(palette.member("backgrounds").strings(), a.Background()) != want.member("background_in_palette").boolean() ||
+		slices.Contains(palette.member("foregrounds").strings(), a.Foreground()) != want.member("foreground_in_palette").boolean() ||
+		string(a.Shape()) != want.member("shape").string() {
+		t.Errorf("empty name: got %s on %s and %s", a.Foreground(), a.Background(), a.Shape())
 	}
 }

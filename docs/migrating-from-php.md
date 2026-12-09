@@ -4,7 +4,8 @@ This page maps the public laravolt/avatar calls to their Go equivalents, for cod
 
 The `avatar` package holds the generator; `laravelavatar` holds what needs the framework: the cache,
 the storage disk, HTTP responses and templates. Options replace PHP's fluent setters: a setter changes
-the avatar in place, an option returns a copy.
+the avatar in place, an option returns a copy. The README parity table's last verified date follows
+the Rust fixture owner's regeneration of the shared PHP fixtures.
 
 ## The avatar
 
@@ -48,7 +49,9 @@ if a, err = a.With(avatar.Dimension(64, 64), avatar.WithShape(avatar.Square)); e
 svg := a.SVG()
 ```
 
-In PHP a chain changes the avatar itself; in Go the receiver stays as it was.
+In PHP a chain changes the avatar itself. In Go the receiver stays as it was. Go also requires
+whole-pixel dimensions within its render limits and positive, finite font sizes up to 2048 pixels.
+PHP can emit SVG with values outside those limits. A zero height takes the width in both.
 
 ## Output
 
@@ -87,7 +90,7 @@ In Go, `store := laravelavatar.Storage(ctx)`.
 | `exportResponsive($format)` | `store.ExportResponsive(ctx, a, format)` |
 | `getExportedFiles()`, `clearExportedFiles()` | No counterpart: every call returns the files it wrote |
 | `toResponse($format)` | `laravelavatar.Response(ctx, name, format)` or `laravelavatar.NotModified(r, a, format)` |
-| `getCachedUrl($format, $size)` | `store.CachedURL(ctx, a, format, size)`, or `store.CachedKey` for the path |
+| `getCachedUrl($format, $size)` | `store.CachedURL(ctx, a, format, size)`, or `store.CachedKey` for the path. PHP leaves the avatar resized, unlike Go. |
 | `toPlaceholder($width, $height)` | `a.Placeholder(width, height)` |
 | `batchExport($names, $format, $size)` | `store.BatchExport(ctx, names, format, size)` |
 | `cleanup($maxAgeDays)` | `store.CleanupAge(ctx, maxAge)` |
@@ -95,7 +98,7 @@ In Go, `store := laravelavatar.Storage(ctx)`.
 | `createAndExport($name, $format)` | `store.CreateAndExport(ctx, name, format)` |
 | `batchCreateAndExport($names, $format)` | `store.BatchCreateAndExport(ctx, names, format)` |
 | `exportAllFormats($name)` | `store.ExportAllFormats(ctx, a)` |
-| `createSpriteSheet($name, $variations)` | `store.CreateSpriteSheet(ctx, name, variations, format)` |
+| `createSpriteSheet($name, $variations)` | `store.CreateSpriteSheet(ctx, name, variations, format)` returns a `Stored` result. Use its `URL` field for the URL PHP returns. |
 | `getAvatarInfo($name)` | `store.Info(ctx, a)` |
 | `optimizeStorage()` | `store.Optimize(ctx)` |
 | `apiResponse($name)` | `store.API(ctx, a, format, size)` |
@@ -112,7 +115,7 @@ In Go, `store := laravelavatar.Storage(ctx)`.
 | `exportResponsiveSizes($basePath, $sizes, $format)` | `a.ExportResponsive(dir, base, sizes, format)` |
 | `bulkExport($names, $directory, $format)` | `a.BulkExport(dir, names, format)` |
 | `exportWithWatermark($path, $text, $format)` | `a.Save(path, avatar.WithWatermark(w))` with `w` from `avatar.NewWatermark(text)`; the watermark stays on the file |
-| `exportSpriteSheet($variations, $path, $format)` | `avatar.SpriteSheet(avatars...)` for the image, or `store.CreateSpriteSheet` to store it |
+| `exportSpriteSheet($variations, $path, $format)` | `avatar.SpriteSheet(avatars...)` for the image, or `store.CreateSpriteSheet` to store it. PHP applies variations to the same avatar and leaves the last variation's changes in place. Go does not change the supplied avatars. |
 | `exportPNG($path, $options)` and the other format exports (protected in PHP) | `a.Save` with the matching extension |
 | `estimateFileSizes()` | `a.EstimateFileSizes()` |
 | `sanitizeFilename($name)` | `avatar.SanitizeFilename(name)` |

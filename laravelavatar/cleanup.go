@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/bowerbird-si/laravel-go-avatar"
-	"go.laravel.com/cache"
 	"go.laravel.com/storage"
 )
 
@@ -219,54 +218,11 @@ func (s *Store) CleanupAge(ctx context.Context, maxAge time.Duration) ([]string,
 // another holds the lock, work does not run and [ErrCleanupInProgress] is
 // returned.
 func (s *Store) underCleanupLock(ctx context.Context, work func() ([]string, error)) ([]string, error) {
-	lease, err := s.acquireCleanupLock(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer lease.release(ctx)
-	return work()
-}
-
-const (
-	cleanupLeaseTTL    = 10 * time.Minute
-	cleanupLeaseMargin = time.Minute
-)
-
-type cleanupLease struct {
-	lock       *cache.AtomicLock
-	clock      func() time.Time
-	acquiredAt time.Time
-	ttl        time.Duration
-}
-
-func (l *cleanupLease) stillOwned(ctx context.Context) bool {
-	if l == nil || !l.withinWindow() {
-		return false
-	}
-	owned, err := l.lock.IsOwned(ctx)
-	// The ownership probe itself may block, so also check the clock after it.
-	return err == nil && owned && l.withinWindow()
-}
-
-func (l *cleanupLease) withinWindow() bool {
-	now := l.clock()
-	return !now.Before(l.acquiredAt) && now.Before(l.acquiredAt.Add(l.ttl-cleanupLeaseMargin))
-}
-
-func (l *cleanupLease) release(ctx context.Context) {
-	if l != nil {
-		_, _ = l.lock.Release(ctx)
-	}
-}
-
-func (s *Store) acquireCleanupLock(ctx context.Context) (*cleanupLease, error) {
 	c, err := s.svc.cache(ctx)
 	if err != nil {
 		return nil, err
 	}
-	lock := c.Lock(cleanupLockName, cleanupLeaseTTL)
-	// Start the window before the acquisition round trip, conservatively.
-	acquiredAt := s.svc.settings.clock()
+	lock := c.Lock(cleanupLockName, 10*time.Minute)
 	acquired, err := lock.Acquire(ctx)
 	if err != nil {
 		return nil, err
@@ -274,7 +230,8 @@ func (s *Store) acquireCleanupLock(ctx context.Context) (*cleanupLease, error) {
 	if !acquired {
 		return nil, ErrCleanupInProgress
 	}
-	return &cleanupLease{lock: lock, acquiredAt: acquiredAt, ttl: cleanupLeaseTTL, clock: s.svc.settings.clock}, nil
+	defer func() { _, _ = lock.Release(context.WithoutCancel(ctx)) }()
+	return work()
 }
 
 // deleteFile removes a file that was just listed. One that is gone already
@@ -346,25 +303,19 @@ func (s *Store) Cleanup(ctx context.Context) (CleanupReport, error) {
 func (s *Store) cleanup(ctx context.Context, disk maintenanceDisk) (CleanupReport, error) {
 	report := CleanupReport{}
 	_, err := s.underCleanupLock(ctx, func() ([]string, error) {
-		var err error
-		report, err = s.cleanupLocked(ctx, disk)
+		files, err := s.list(ctx, disk, s.svc.settings.directory)
+		if err != nil {
+			return nil, err
+		}
+		if files, report.Old, err = s.removeOlder(ctx, disk, files, s.svc.settings.maxAge); err != nil {
+			return nil, err
+		}
+		if files, report.OverQuota, err = s.removeOverQuota(ctx, disk, files); err != nil {
+			return nil, err
+		}
+		report.Duplicates, err = s.removeDuplicates(ctx, disk, files)
 		return nil, err
 	})
-	return report, err
-}
-
-func (s *Store) cleanupLocked(ctx context.Context, disk maintenanceDisk) (report CleanupReport, err error) {
-	files, err := s.list(ctx, disk, s.svc.settings.directory)
-	if err != nil {
-		return report, err
-	}
-	if files, report.Old, err = s.removeOlder(ctx, disk, files, s.svc.settings.maxAge); err != nil {
-		return report, err
-	}
-	if files, report.OverQuota, err = s.removeOverQuota(ctx, disk, files); err != nil {
-		return report, err
-	}
-	report.Duplicates, err = s.removeDuplicates(ctx, disk, files)
 	return report, err
 }
 
@@ -672,7 +623,7 @@ func (s *Store) promise(ctx context.Context, files []string) error {
 	if err != nil {
 		return err
 	}
-	_, quotaErr := s.enforceQuota(ctx, disk, files, nil, nil)
+	_, quotaErr := s.enforceQuota(ctx, disk, files)
 	detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
 	missing := 0

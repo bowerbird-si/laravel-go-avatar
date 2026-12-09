@@ -26,7 +26,8 @@ import (
 func testApp(t *testing.T, opts ...Option) (context.Context, *storage.Disk) {
 	t.Helper()
 	app := laraveltest.New(t, laravel.Options{
-		Packages: []laravel.Package{New(opts...)},
+		Packages:    []laravel.Package{New(opts...)},
+		CacheStores: map[string]cache.Store{"discard": cache.DiscardStore{}},
 		Configure: func(cfg *config.Config, _ *config.Env) {
 			cfg.Filesystems.Default = "local"
 			cfg.Filesystems.Disks = map[string]config.Disk{
@@ -57,7 +58,7 @@ func TestQuotaHoldsForACancelledRequest(t *testing.T) {
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	gone, err := store.enforceQuota(cancelled, contextDisk{disk}, []string{p}, nil, nil)
+	gone, err := store.enforceQuota(cancelled, contextDisk{disk}, []string{p})
 	if !errors.Is(err, avatar.ErrLimitExceeded) || len(gone) != 1 {
 		t.Fatalf("a cancelled request: gone %q, %v; want the file reported as removed", gone, err)
 	}

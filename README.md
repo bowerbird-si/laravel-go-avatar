@@ -249,7 +249,7 @@ See the [guide](docs/index.md). It covers [styling](docs/styling.md), [output an
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-124 tests · 154 PHP fixtures · 13 fuzz targets (counted by `kit readme`)
+122 tests · 154 PHP fixtures · 13 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

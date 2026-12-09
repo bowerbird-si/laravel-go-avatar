@@ -53,7 +53,8 @@ white at 30% opacity. `WatermarkPosition` takes `TopLeft`, `TopRight`, `BottomLe
 `Center`. Use `WatermarkOpacity`, `WatermarkFontSize`, `WatermarkColor` and `WatermarkMargin` to set the
 rest. Opacity replaces the color's alpha, as Intervention's `withTransparency()` does in PHP.
 Both `#FFFFFF` and `#ffffff80` use alpha 77/255 at opacity 0.3 and 128/255 at 0.5.
-Go requires `(0, 1]`. PHP also accepts zero.
+Go requires `(0, 1]`. PHP also accepts zero. To keep the v0.1.0 default appearance with an opaque
+color, pass `avatar.WatermarkOpacity(0.7)`. Watermarked stored files get new keys on upgrade.
 The text is aligned to its corner, so it stays inside the image when it fits. An image too small for
 the watermark, or text that does not fit between the margins, is an error that wraps
 `avatar.ErrLimitExceeded`.

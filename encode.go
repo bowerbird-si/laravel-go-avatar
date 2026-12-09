@@ -186,8 +186,9 @@ func EncodeFingerprint(opts ...EncodeOption) (string, error) {
 			margin = -1 // 5% of the width, which the avatar supplies
 		}
 		h := sha256.New()
-		// Exact float bits, and every field with its length.
-		hashFields(h, "w", strconv.Itoa(set.quality), strconv.Itoa(int(set.pngLevel)), w.text,
+		// w2 replaces the original color alpha instead of multiplying it.
+		// Encode exact float bits and prefix every field with its length.
+		hashFields(h, "w2", strconv.Itoa(set.quality), strconv.Itoa(int(set.pngLevel)), w.text,
 			string(w.position), w.color, strconv.FormatUint(math.Float64bits(w.opacity), 16),
 			strconv.FormatUint(math.Float64bits(w.fontSize), 16), strconv.Itoa(margin))
 		return hex.EncodeToString(h.Sum(nil))[:32], nil

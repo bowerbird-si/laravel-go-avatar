@@ -826,6 +826,7 @@ core = false
 reason = "The watermark stays on the image. PHP's exportWithWatermark draws it and then rebuilds the avatar, which discards it. The text is aligned to its corner, so it stays inside the image when it fits, and an image too small for it is an error. As in PHP, opacity replaces the color alpha and defaults to 0.3. Go rejects zero opacity, which PHP accepts."
 tests = [
   "conformance_hd_test.go::TestWatermarkAlpha",
+  "laravelavatar/watermark_cache_test.go::TestCachedOrStoreMissesLegacyWatermarkAlpha",
   "second_audit_test.go::TestWatermarkInkStaysInsideItsMargin",
   "second_audit_test.go::TestWatermarkKernedPairStaysInsideItsMargin",
   "second_audit_test.go::TestWatermarkWorkIsBoundedInSum",
@@ -861,8 +862,8 @@ tests = [
   "laravelavatar/second_audit_test.go::TestPartialBatchHoldsTheCapAndChecksNamesFirst",
   "laravelavatar/second_audit_test.go::TestAdjacentWatermarksAreStoredApart",
   "laravelavatar/store_internal_test.go::TestQuotaHoldsForACancelledRequest",
-  "laravelavatar/maintenance_test.go::TestScanBudgetDoesNotLetAWritingRequestExceedQuota",
-  "laravelavatar/maintenance_test.go::TestStaleQuotaWriterCannotRollBackSuccessorsFile",
+  "laravelavatar/maintenance_test.go::TestQuotaScanBudgetLeavesNewAndExistingFiles",
+  "laravelavatar/maintenance_test.go::TestCappedWriteWorksWithDiscardCache",
   "laravelavatar/laravelavatar_test.go::TestStoreDiskDirectoryKeysAndAPI",
   "laravelavatar/laravelavatar_test.go::TestStoreHDWorkflows",
   "laravelavatar/laravelavatar_test.go::TestStoreBatchQualityAndDirectories",

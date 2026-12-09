@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"iter"
 	"math"
 	"testing"
@@ -140,199 +139,47 @@ func TestMaintenanceScanBudgetAppliesToCleanupAge(t *testing.T) {
 	}
 }
 
-func TestScanBudgetDoesNotLetAWritingRequestExceedQuota(t *testing.T) {
+func TestQuotaScanBudgetLeavesNewAndExistingFiles(t *testing.T) {
 	ctx, disk := testApp(t, WithMaxBytes(4), WithMaintenanceScanLimit(1))
 	s := Storage(ctx)
-	existing, err := From(ctx).Create("Existing")
+	a, err := From(ctx).Create("Fresh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fresh, err := From(ctx).Create("Fresh")
+	const oldPath = "avatars/Existing_0123456789abcdef.png"
+	old := []byte("old")
+	if err := disk.Put(ctx, oldPath, old); err != nil {
+		t.Fatal(err)
+	}
+	want, err := s.encode(ctx, a, avatar.PNGFormat, nil)
 	if err != nil {
-		t.Fatal(err)
-	}
-	oldPath, err := s.storedPath(existing, avatar.PNGFormat, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	freshPath, err := s.storedPath(fresh, avatar.PNGFormat, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := disk.Put(ctx, oldPath, []byte("old")); err != nil {
-		t.Fatal(err)
-	}
-	// The first placement overwrites a pre-existing key. Only the second key
-	// was absent at the start of this operation, so only it can roll back.
-	items, err := s.PutBatch(ctx, []string{"Existing", "Fresh"}, avatar.PNGFormat)
-	if !errors.Is(err, errMaintenanceScanLimit) || len(items) != 1 || items[0].Stored.Path != oldPath {
-		t.Errorf("batch = %v, %v, want the existing key and a scan limit error", items, err)
-	}
-	if _, err := disk.Stat(ctx, oldPath); err != nil {
-		t.Errorf("the existing key was not preserved: %v", err)
-	}
-	if _, err := disk.Stat(ctx, freshPath); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("the new key was not rolled back: %v", err)
-	}
-}
-
-func TestCappedWriteChecksTheCleanupLockBeforeWriting(t *testing.T) {
-	ctx, disk := testApp(t, WithMaxBytes(1<<20), WithMaintenanceScanLimit(8))
-	s := Storage(ctx)
-	a, err := From(ctx).Create("New")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, err := s.storedPath(a, avatar.PNGFormat, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lease, err := s.acquireCleanupLock(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lease.release(ctx)
-	if _, err := s.Put(ctx, a, avatar.PNGFormat); !errors.Is(err, ErrCleanupInProgress) {
-		t.Fatalf("Put while cleanup holds the lock = %v, want ErrCleanupInProgress", err)
-	}
-	if ok, err := disk.Exists(ctx, p); err != nil || ok {
-		t.Errorf("Put touched disk without the lock: found %v, error %v", ok, err)
-	}
-}
-
-func TestStaleQuotaWriterCannotRollBackSuccessorsFile(t *testing.T) {
-	now := time.Now()
-	const capBytes = 1 << 20
-	ctx, disk := testApp(t, WithMaxBytes(capBytes), WithMaintenanceScanLimit(1),
-		WithClock(func() time.Time { return now }))
-	s := Storage(ctx)
-	a, err := From(ctx).Create("Shared key")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, err := s.storedPath(a, avatar.PNGFormat, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Writer 1 observes an absent key and stalls after its disk write.
-	first, err := s.beginCappedWrite(ctx, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer first.release(ctx)
-	fresh, err := s.rollbackCandidate(ctx, disk, p, first)
-	if err != nil || !fresh {
-		t.Fatalf("first writer's key = fresh %v, error %v", fresh, err)
-	}
-	firstBytes := []byte("first writer")
-	if err := putEncoded(ctx, disk, p, firstBytes, first); err != nil {
-		t.Fatal(err)
-	}
-
-	// Simulate lease expiry in the cache (its clock is separate from the
-	// package's injected clock), then let Writer 2 acquire a distinct owner.
-	now = now.Add(cleanupLeaseTTL + time.Second)
-	if err := first.lock.ForceRelease(ctx); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := s.Put(ctx, a, avatar.PNGFormat)
-	if err != nil || stored.Path != p {
-		t.Fatalf("second writer = %v, %v, want successful write to the same key", stored, err)
+	if !errors.Is(err, errMaintenanceScanLimit) || !errors.Is(err, avatar.ErrLimitExceeded) || stored.Path == "" {
+		t.Fatalf("Put = %+v, %v, want the written file and a scan limit error", stored, err)
 	}
-	want, err := disk.Get(ctx, p)
-	if err != nil || bytes.Equal(want, firstBytes) {
-		t.Fatalf("second writer did not replace the first bytes: %v", err)
-	}
-	if err := disk.Put(ctx, "avatars/Overquota_0123456789abcdef.png", make([]byte, capBytes)); err != nil {
-		t.Fatal(err)
-	}
-
-	// Writer 1 resumes under the stale lease. It must take a new lock for
-	// maintenance and never roll back the key from its old lease.
-	gone, err := s.enforceQuota(ctx, disk, []string{p}, []string{p}, first)
-	if !errors.Is(err, errMaintenanceScanLimit) || len(gone) != 0 {
-		t.Errorf("stale quota enforcement = removed %v, %v, want only a scan limit error", gone, err)
-	}
-	got, err := disk.Get(ctx, p)
-	if err != nil || !bytes.Equal(got, want) {
-		t.Errorf("first writer damaged the second writer's file: %v", err)
-	}
-}
-
-type afterDeleteDisk struct {
-	*storage.Disk
-	afterDelete func()
-}
-
-func (d afterDeleteDisk) Delete(ctx context.Context, p string) error {
-	err := d.Disk.Delete(ctx, p)
-	d.afterDelete()
-	return err
-}
-
-func TestQuotaRollbackRechecksLeaseBeforeEachDelete(t *testing.T) {
-	now := time.Now()
-	ctx, disk := testApp(t, WithMaxBytes(4), WithMaintenanceScanLimit(1),
-		WithClock(func() time.Time { return now }))
-	s := Storage(ctx)
-	lease, err := s.beginCappedWrite(ctx, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lease.release(ctx)
-	files := []string{"avatars/First_0123456789abcdef.png", "avatars/Second_0123456789abcdef.png"}
-	for _, p := range files {
-		if err := putEncoded(ctx, disk, p, []byte("new"), lease); err != nil {
-			t.Fatal(err)
+	for p, expected := range map[string][]byte{oldPath: old, stored.Path: want} {
+		got, err := disk.Get(ctx, p)
+		if err != nil || !bytes.Equal(got, expected) {
+			t.Errorf("scan limit changed or removed %s: %v", p, err)
 		}
 	}
-	expiringDisk := afterDeleteDisk{disk, func() {
-		now = now.Add(cleanupLeaseTTL)
-	}}
-	gone, err := s.enforceQuota(ctx, expiringDisk, files, files, lease)
-	if !errors.Is(err, errMaintenanceScanLimit) || len(gone) != 1 || gone[0] != files[0] {
-		t.Errorf("quota = %v, %v, want the first rollback only and a scan limit error", gone, err)
-	}
-	got, err := disk.Get(ctx, files[1])
-	if err != nil || string(got) != "new" {
-		t.Errorf("rollback deleted another file after lease expiry: %q, %v", got, err)
-	}
 }
 
-func TestCleanupLeaseChecksClockAndOwner(t *testing.T) {
-	now := time.Now()
-	ctx, _ := testApp(t, WithClock(func() time.Time { return now }))
+func TestCappedWriteWorksWithDiscardCache(t *testing.T) {
+	ctx, disk := testApp(t, WithCacheStore("discard"), WithMaxBytes(1<<20), WithMaintenanceScanLimit(1))
 	s := Storage(ctx)
-	first, err := s.acquireCleanupLock(ctx)
+	a, err := From(ctx).Create("Fresh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer first.release(ctx)
-	if !first.stillOwned(ctx) {
-		t.Fatal("fresh lease did not report ownership")
+	stored, err := s.Put(ctx, a, avatar.PNGFormat)
+	if err != nil || stored.Path == "" {
+		t.Fatalf("capped Put with DiscardStore = %+v, %v", stored, err)
 	}
-	now = first.acquiredAt.Add(cleanupLeaseTTL - cleanupLeaseMargin)
-	if first.stillOwned(ctx) {
-		t.Error("lease remained usable at the safety cutoff")
-	}
-	now = first.acquiredAt.Add(-time.Second)
-	if first.stillOwned(ctx) {
-		t.Error("lease remained usable after the clock moved backwards")
-	}
-	now = first.acquiredAt
-	first.release(ctx)
-	second, err := s.acquireCleanupLock(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer second.release(ctx)
-	if first.stillOwned(ctx) || !second.stillOwned(ctx) {
-		t.Error("owner check did not distinguish original and replacement locks")
-	}
-	second.release(ctx)
-	if first.stillOwned(ctx) {
-		t.Error("the old lease became usable again after the successor released it")
+	if data, err := disk.Get(ctx, stored.Path); err != nil || len(data) == 0 {
+		t.Errorf("capped Put did not write the file: %v", err)
 	}
 }
 

@@ -132,13 +132,11 @@ reporting partial totals. Raise the limit or prune the directory before retrying
 applies to entries yielded to the package. A storage driver can buffer its own listing first,
 as Laravel for Go's local disk does per directory.
 
-Writes still measure quota with a streaming sum. With both a byte cap and a scan budget, capped
-writes share the cleanup lock and can return `laravelavatar.ErrCleanupInProgress` before writing.
-If a post-write cleanup exceeds the scan budget, the store attempts to roll back only keys that
-the operation created in the capped directory. Cached files and pre-existing exports are not
-rollback candidates. Rollback stops if the writer cannot confirm that it still owns the lease,
-and the maintenance check uses a fresh lock if the write lease is already stale. Use the same
-settings and a cache that supports shared locks for every process writing to the directory.
+Writes still measure quota with a streaming sum. If a configured scan budget is exceeded while
+enforcing the byte cap, cleanup returns an error wrapping `avatar.ErrLimitExceeded` and leaves
+all files in place, including the files just written. A partial scan cannot identify which files
+to keep or evict, and the storage driver cannot delete a path conditionally to undo only this
+write. Raise `AVATAR_MAINTENANCE_SCAN_LIMIT` or prune the directory before retrying cleanup.
 
 ## Reports
 

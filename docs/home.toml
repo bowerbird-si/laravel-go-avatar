@@ -16,15 +16,19 @@ text = "`SafeSVG` checks the colors and the font family against allowlists and r
 
 [[feature]]
 title = "Storage and HTTP responses"
-text = "Cached data URIs, files on a storage disk with cleanup and statistics, and responses with ETags and conditional requests."
+text = "Cached data URIs, files on a storage disk with bounded cleanup and statistics, and conditional responses with SHA-256 ETags."
+
+[[feature]]
+title = "Responsive exports and watermarks"
+text = "Export responsive sizes, multi-format bundles, sprite sheets and raster watermarks with deterministic content-hash filenames."
 
 [[feature]]
 title = "Moving from PHP"
-text = "The guide maps every laravolt/avatar call to its Go equivalent and lists each difference from PHP."
+text = "Maps every `laravolt/avatar` call to its Go equivalent, including HD responses and exports that fail in PHP under Intervention Image 4."
 
 [[example]]
 title = "Without a framework"
-text = "Create the avatar for a name and render it."
+text = "Create the avatar for a name and render safe SVG or PNG bytes."
 lang = "go"
 code = '''
 base, err := avatar.New(avatar.ConfigDefaults())
@@ -35,19 +39,39 @@ a, err := base.Create("Jane Doe")
 if err != nil {
 	log.Fatal(err)
 }
-fmt.Println(a.SVG())
+svg, err := a.SafeSVG()
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println(svg)
 '''
 
 [[example]]
 title = "In a Laravel for Go application"
-text = "Register the package, then ask for the base avatar from a handler."
+text = "Register the package, then serve conditional PNG responses with ETags or cached base64 URIs."
 lang = "go"
 code = '''
 Packages: []laravel.Package{laravelavatar.New()},
 
-a, err := laravelavatar.From(ctx).Create("Jane Doe")
-if err != nil {
-	return web.Fail(err)
-}
-src, err := laravelavatar.Base64(ctx, a) // a PNG data URI, cached for a day
+router.Get("/avatars/{name}.png", func(r *web.Request) *web.Response {
+	a, err := laravelavatar.From(r.Context()).Create(r.PathValue("name"))
+	if err != nil {
+		return web.Fail(err)
+	}
+	res, err := laravelavatar.NotModified(r, a, avatar.PNGFormat)
+	if err != nil {
+		return web.Fail(err)
+	}
+	return res
+})
+'''
+
+[[example]]
+title = "In a template"
+text = "Render checked inline SVG, cached PNG data URIs or Gravatar fallback links directly in views."
+lang = "html"
+code = '''
+{{ avatarSVG "Jane Doe" (avatarSize 64) (avatarShape "square") }}
+<img src="{{ avatarBase64 "Jane Doe" (avatarDimension 64 64) }}" alt="Jane Doe">
+<a href="{{ avatarGravatar "Jane Doe" }}">Profile picture</a>
 '''

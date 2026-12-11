@@ -5,8 +5,10 @@ Install the package, render a first avatar with and without Laravel for Go, and 
 ## Install
 
 ```sh
-go get github.com/bowerbird-si/laravel-go-avatar
+go get github.com/bowerbird-si/laravel-go-avatar@v0.3.0
 ```
+
+Requires Go 1.27 or newer and `go.laravel.com` v0.3.0.
 
 The module has two packages:
 

@@ -1,6 +1,6 @@
 tagline = "Initials avatars for Laravel for Go, ported from laravolt/avatar"
 lead = "Builds an avatar from a name's initials, in colors a theme picks from the name, and renders it as SVG, PNG, JPEG or WebP, with a Gravatar fallback. The SVG is PHP's byte for byte, and the port is tested against fixtures the PHP package generates."
-install = "go get github.com/bowerbird-si/laravel-go-avatar"
+install = "go get github.com/bowerbird-si/laravel-go-avatar@v0.3.0"
 
 [[feature]]
 title = "SVG that matches PHP"

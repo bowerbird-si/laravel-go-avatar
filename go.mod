@@ -2,11 +2,11 @@ module github.com/bowerbird-si/laravel-go-avatar
 
 go 1.27
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/HugoSmits86/nativewebp v1.3.0
-	go.laravel.com v0.2.0
+	go.laravel.com v0.3.0
 	golang.org/x/image v0.48.0
 )
 

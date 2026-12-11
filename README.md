@@ -14,7 +14,7 @@ that PHP itself generates.
 ## Quick start
 
 ```sh
-go get github.com/bowerbird-si/laravel-go-avatar
+go get github.com/bowerbird-si/laravel-go-avatar@v0.3.0
 ```
 
 ```go
@@ -245,7 +245,7 @@ See the [guide](docs/index.md). It covers [styling](docs/styling.md), [output an
 <!-- kit:compatibility -->
 | Module | Framework | Lowest supported | Latest tested | Go |
 | --- | --- | --- | --- | --- |
-| `github.com/bowerbird-si/laravel-go-avatar` | `go.laravel.com` v0.2.0 | v0.2.0 | v0.2.0 | 1.27 |
+| `github.com/bowerbird-si/laravel-go-avatar` | `go.laravel.com` v0.3.0 | v0.3.0 | v0.3.0 | 1.27 |
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
